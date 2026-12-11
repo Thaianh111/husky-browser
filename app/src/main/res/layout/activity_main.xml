@@ -44,16 +44,14 @@
             android:textSize="15sp" />
 
         <TextView
-            android:id="@+id/btnTabs"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginEnd="6dp"
-            android:background="@drawable/bg_tabs"
+            android:id="@+id/btnReload"
+            android:layout_width="36dp"
+            android:layout_height="40dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
             android:gravity="center"
-            android:text="1"
+            android:text="⟳"
             android:textColor="@color/husky_text"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:textSize="22sp" />
 
         <TextView
             android:id="@+id/btnMenu"
@@ -125,4 +123,18 @@
                 android:visibility="gone" />
         </LinearLayout>
     </FrameLayout>
+    <LinearLayout
+        android:id="@+id/bottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:background="@color/husky_bar"
+        android:orientation="horizontal">
+
+        <TextView android:id="@+id/btnBack" style="@style/BottomBtn" android:text="◀\nLùi" />
+        <TextView android:id="@+id/btnForward" style="@style/BottomBtn" android:text="▶\nTới" />
+        <TextView android:id="@+id/btnAdblock" style="@style/BottomBtn" android:text="🛡\nChặn QC" />
+        <TextView android:id="@+id/btnDns" style="@style/BottomBtn" android:text="⚡\n1.1.1.1" />
+        <TextView android:id="@+id/btnTabs" style="@style/BottomBtn" android:text="1\nTab" />
+        <TextView android:id="@+id/btnExit" style="@style/BottomBtn" android:text="⏻\nThoát" />
+    </LinearLayout>
 </LinearLayout>

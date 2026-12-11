@@ -1,5 +1,5 @@
 // Husky Browser - vuot video (VTA Studio)
-// Vuot ngang: tua | Vuot doc nua phai: am luong | Vuot doc nua trai: do sang
+// Vuot ngang: tua | Vuot len/xuong nua phai: tang/giam am luong | nua trai: tang/giam do sang
 // Cham dup trai/phai: lui/toi 10s | Nhan giu: 2x
 (() => {
   if (window.__huskyGestures) return;
@@ -16,7 +16,7 @@
     catch (e) { return Promise.resolve(null); }
   };
 
-  let cfg = { enabled: true, dtap: true };
+  let cfg = { enabled: true, dtap: true, vinline: true };
   send({ t: "cfg" }).then((r) => { if (r) cfg = Object.assign(cfg, r); });
 
   // YouTube da co san cham dup tua -> khong chen them
@@ -121,7 +121,9 @@
       const ax = Math.abs(dx), ay = Math.abs(dy);
       if (!g.decided) {
         // Quyet dinh ngay lan di chuyen dau tien, de trinh duyet khong cuon trang mat
-        g.own = g.fs ? true : ax > ay;
+        // Cham tren video: vuot ngang luon la tua; vuot doc la am luong/do sang
+        // (khi chua toan man hinh thi tuy cai dat "vinline")
+        g.own = g.fs || cfg.vinline ? true : ax > ay;
         g.decided = true;
       }
       if (!g.own) { cancel(); return; }
@@ -130,7 +132,7 @@
       clearTimeout(g.longTimer);
       if (ax >= ay) {
         g.mode = "seek";
-      } else if (g.fs) {
+      } else if (g.fs || cfg.vinline) {
         g.mode = g.x0 > g.W / 2 ? "vol" : "bri";
         startLevel(g);
       } else { cancel(); return; }

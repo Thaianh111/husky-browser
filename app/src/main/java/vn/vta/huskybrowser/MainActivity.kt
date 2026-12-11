@@ -43,6 +43,7 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
 
 class MainActivity : Activity() {
@@ -53,10 +54,15 @@ class MainActivity : Activity() {
         private const val EXT_ID = "gestures@huskybrowser.vta"
         private const val EXT_URL = "resource://android/assets/gestures/"
         private const val NATIVE_APP = "huskyApp"
+        private const val UBO_ID = "uBlock0@raymondhill.net"
+        private const val UBO_URL = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
+        private const val DNS_1111 = "https://mozilla.cloudflare-dns.com/dns-query"
 
         // Moi tien trinh chi duoc tao 1 GeckoRuntime
         private var runtime: GeckoRuntime? = null
         private var gestureExt: WebExtension? = null
+        private var ubo: WebExtension? = null
+        private var uboBusy = false
     }
 
     class Tab(val session: GeckoSession) {
@@ -72,6 +78,9 @@ class MainActivity : Activity() {
     private lateinit var toolbar: View
     private lateinit var progressBar: ProgressBar
     private lateinit var btnTabs: TextView
+    private lateinit var bottomBar: View
+    private lateinit var btnAdblock: TextView
+    private lateinit var btnDns: TextView
     private lateinit var hud: View
     private lateinit var hudText: TextView
     private lateinit var hudSub: TextView
@@ -82,6 +91,7 @@ class MainActivity : Activity() {
     private val tabs = mutableListOf<Tab>()
     private var current: Tab? = null
     private var fullscreen = false
+    private var exiting = false
     private val ui = Handler(Looper.getMainLooper())
     private val hideHud = Runnable { hud.visibility = View.GONE }
 
@@ -103,6 +113,9 @@ class MainActivity : Activity() {
         toolbar = findViewById(R.id.toolbar)
         progressBar = findViewById(R.id.progress)
         btnTabs = findViewById(R.id.btnTabs)
+        bottomBar = findViewById(R.id.bottomBar)
+        btnAdblock = findViewById(R.id.btnAdblock)
+        btnDns = findViewById(R.id.btnDns)
         hud = findViewById(R.id.hud)
         hudText = findViewById(R.id.hudText)
         hudSub = findViewById(R.id.hudSub)
@@ -118,8 +131,25 @@ class MainActivity : Activity() {
                         .build()
                 )
                 .consoleOutput(false)
+                .trustedRecursiveResolverUri(DNS_1111)
+                .trustedRecursiveResolverMode(
+                    if (prefs.getBoolean("dns1111", false)) GeckoRuntimeSettings.TRR_MODE_FIRST
+                    else GeckoRuntimeSettings.TRR_MODE_OFF
+                )
                 .build()
         ).also { runtime = it }
+
+        // Cho phep cai uBlock Origin khong can hoi
+        rt.webExtensionController.setPromptDelegate(object : WebExtensionController.PromptDelegate {
+            override fun onInstallPromptRequest(
+                extension: WebExtension,
+                permissions: Array<String>,
+                origins: Array<String>,
+                dataCollectionPermissions: Array<String>
+            ): GeckoResult<WebExtension.PermissionPromptResponse>? =
+                GeckoResult.fromValue(WebExtension.PermissionPromptResponse(true, false, false))
+        })
+        syncAdblock(rt, showToast = false)
 
         installGestureExtension(rt)
 
@@ -134,6 +164,26 @@ class MainActivity : Activity() {
         findViewById<ImageButton>(R.id.btnHome).setOnClickListener { current?.session?.loadUri(HOME) }
         btnTabs.setOnClickListener { showTabs() }
         findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
+        findViewById<View>(R.id.btnReload).setOnClickListener { current?.session?.reload() }
+        findViewById<View>(R.id.btnBack).setOnClickListener { current?.session?.goBack() }
+        findViewById<View>(R.id.btnForward).setOnClickListener { current?.session?.goForward() }
+        findViewById<View>(R.id.btnExit).setOnClickListener { exitApp() }
+        btnAdblock.setOnClickListener {
+            val on = !prefs.getBoolean("adblock", true)
+            prefs.edit().putBoolean("adblock", on).apply()
+            syncAdblock(runtime!!, showToast = true)
+        }
+        btnDns.setOnClickListener {
+            val on = !prefs.getBoolean("dns1111", false)
+            prefs.edit().putBoolean("dns1111", on).apply()
+            runtime?.settings?.setTrustedRecursiveResolverMode(
+                if (on) GeckoRuntimeSettings.TRR_MODE_FIRST else GeckoRuntimeSettings.TRR_MODE_OFF
+            )
+            updateBottomBar()
+            toast(if (on) "Đã bật DNS 1.1.1.1 (Cloudflare, mã hóa)" else "Đã tắt DNS 1.1.1.1")
+            current?.session?.reload()
+        }
+        updateBottomBar()
 
         // Mo lai cac tab lan truoc
         val saved = prefs.getString("tabs", "")!!.split('\n').filter { it.isNotBlank() }
@@ -154,10 +204,14 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        if (!exiting) saveTabs()
+    }
+
+    private fun saveTabs() {
         prefs.edit()
             .putString("tabs", tabs.joinToString("\n") { it.url.ifBlank { HOME } })
             .putInt("cur", tabs.indexOf(current).coerceAtLeast(0))
-            .apply()
+            .commit()
     }
 
     @Deprecated("Deprecated in Java")
@@ -210,6 +264,7 @@ class MainActivity : Activity() {
                     "cfg" -> {
                         reply.put("enabled", prefs.getBoolean("gestures", true))
                         reply.put("dtap", prefs.getBoolean("doubleTap", true))
+                        reply.put("vinline", prefs.getBoolean("vertInline", true))
                     }
                     "vol" -> {
                         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -391,7 +446,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateTabCount() {
-        btnTabs.text = if (tabs.size > 99) ":D" else tabs.size.toString()
+        btnTabs.text = (if (tabs.size > 99) ":D" else tabs.size.toString()) + "\nTab"
     }
 
     private fun showUrl(tab: Tab) {
@@ -442,22 +497,19 @@ class MainActivity : Activity() {
         val desktop = prefs.getBoolean("desktop", false)
         val gestures = prefs.getBoolean("gestures", true)
         val dtap = prefs.getBoolean("doubleTap", true)
+        val vinline = prefs.getBoolean("vertInline", true)
         val m = PopupMenu(this, anchor)
-        m.menu.add(0, 1, 0, "◀  Lùi")
-        m.menu.add(0, 2, 1, "▶  Tới")
-        m.menu.add(0, 3, 2, "⟳  Tải lại")
-        m.menu.add(0, 4, 3, "＋  Tab mới")
-        m.menu.add(0, 5, 4, "Chế độ máy tính").apply { isCheckable = true; isChecked = desktop }
-        m.menu.add(0, 6, 5, "Vuốt video").apply { isCheckable = true; isChecked = gestures }
-        m.menu.add(0, 7, 6, "Chạm đúp tua 10 giây").apply { isCheckable = true; isChecked = dtap }
-        m.menu.add(0, 8, 7, "Hướng dẫn vuốt")
-        m.menu.add(0, 9, 8, "Giới thiệu (bản $versionName)")
+        m.menu.add(0, 4, 0, "＋  Tab mới")
+        m.menu.add(0, 5, 1, "Chế độ máy tính").apply { isCheckable = true; isChecked = desktop }
+        m.menu.add(0, 6, 2, "Vuốt video").apply { isCheckable = true; isChecked = gestures }
+        m.menu.add(0, 10, 3, "Vuốt dọc cả khi chưa toàn màn hình").apply { isCheckable = true; isChecked = vinline }
+        m.menu.add(0, 7, 4, "Chạm đúp tua 10 giây").apply { isCheckable = true; isChecked = dtap }
+        m.menu.add(0, 8, 5, "Hướng dẫn vuốt")
+        m.menu.add(0, 9, 6, "Giới thiệu (bản $versionName)")
+        m.menu.add(0, 11, 7, "⏻  Thoát app")
         m.setOnMenuItemClickListener { item ->
             val s = current?.session
             when (item.itemId) {
-                1 -> s?.goBack()
-                2 -> s?.goForward()
-                3 -> s?.reload()
                 4 -> newTab(HOME)
                 5 -> {
                     val on = !desktop
@@ -477,27 +529,106 @@ class MainActivity : Activity() {
                     prefs.edit().putBoolean("doubleTap", !dtap).apply()
                     s?.reload()
                 }
+                10 -> {
+                    prefs.edit().putBoolean("vertInline", !vinline).apply()
+                    toast(if (!vinline) "Vuốt dọc trên video ở mọi lúc" else "Vuốt dọc chỉ khi toàn màn hình")
+                    s?.reload()
+                }
                 8 -> AlertDialog.Builder(this)
                     .setTitle("Vuốt trên video")
                     .setMessage(
                         "• Vuốt ngang: tua tới / lùi (thả tay mới nhảy)\n" +
-                        "• Vuốt dọc nửa phải: âm lượng\n" +
-                        "• Vuốt dọc nửa trái: độ sáng\n" +
+                        "• Vuốt lên / xuống nửa phải: tăng / giảm âm lượng\n" +
+                        "• Vuốt lên / xuống nửa trái: tăng / giảm độ sáng\n" +
                         "• Chạm đúp bên trái / phải: lùi / tới 10 giây (chạm thêm để cộng dồn)\n" +
                         "• Nhấn giữ: tua nhanh 2×, thả ra trở lại bình thường\n\n" +
-                        "Vuốt dọc chỉ chạy khi video toàn màn hình, để lúc lướt web vẫn cuộn trang bình thường."
+                        "Muốn cuộn trang thì vuốt ở chỗ không có video. Có thể tắt vuốt dọc khi chưa toàn màn hình trong menu."
                     )
                     .setPositiveButton("OK", null)
                     .show()
                 9 -> AlertDialog.Builder(this)
                     .setTitle("Husky Browser")
-                    .setMessage("Bản $versionName\n\nTrình duyệt riêng của Võ Thái Anh — VTA Studio.\nChạy lõi Firefox (GeckoView), có vuốt video và chặn trình theo dõi.")
+                    .setMessage("Bản $versionName\n\nTrình duyệt riêng của Võ Thái Anh — VTA Studio.\nChạy lõi Firefox (GeckoView), có vuốt video, chặn quảng cáo (uBlock Origin) và DNS 1.1.1.1.")
                     .setPositiveButton("OK", null)
                     .show()
+                11 -> exitApp()
             }
             true
         }
         m.show()
+    }
+
+    // ------------------------------------------------------------------ chan quang cao (uBlock Origin)
+
+    private fun syncAdblock(rt: GeckoRuntime, showToast: Boolean) {
+        if (uboBusy) return
+        val want = prefs.getBoolean("adblock", true)
+        val ctl = rt.webExtensionController
+        uboBusy = true
+        updateBottomBar()
+        ctl.list().accept({ list ->
+            val found = list?.firstOrNull { it.id == UBO_ID }
+            ubo = found
+            when {
+                want && found == null -> {
+                    if (showToast) toast("Đang tải bộ chặn quảng cáo…")
+                    ctl.install(UBO_URL).accept({ ext ->
+                        ubo = ext
+                        doneAdblock(showToast, "Đã bật chặn quảng cáo")
+                    }, { e ->
+                        Log.e(TAG, "Khong cai duoc uBlock", e)
+                        doneAdblock(showToast, "Chưa tải được bộ chặn quảng cáo, kiểm tra mạng rồi bấm lại nha")
+                    })
+                }
+                found != null && found.metaData.enabled != want -> {
+                    val r = if (want) ctl.enable(found, WebExtensionController.EnableSource.USER)
+                            else ctl.disable(found, WebExtensionController.EnableSource.USER)
+                    r.accept({ ext ->
+                        ubo = ext
+                        doneAdblock(showToast, if (want) "Đã bật chặn quảng cáo" else "Đã tắt chặn quảng cáo")
+                    }, { e ->
+                        Log.e(TAG, "Loi bat/tat uBlock", e)
+                        doneAdblock(showToast, "Lỗi bật/tắt chặn quảng cáo")
+                    })
+                }
+                else -> doneAdblock(showToast, if (want) "Đã bật chặn quảng cáo" else "Đã tắt chặn quảng cáo")
+            }
+        }, { e ->
+            Log.e(TAG, "Loi doc danh sach tien ich", e)
+            doneAdblock(false, "")
+        })
+    }
+
+    private fun doneAdblock(showToast: Boolean, msg: String) {
+        uboBusy = false
+        updateBottomBar()
+        if (showToast && msg.isNotEmpty()) {
+            toast(msg)
+            current?.session?.reload()
+        }
+    }
+
+    private fun updateBottomBar() {
+        val ad = prefs.getBoolean("adblock", true)
+        btnAdblock.text = if (uboBusy) "⏳\nChặn QC" else "🛡\nChặn QC"
+        btnAdblock.alpha = if (ad) 1f else 0.4f
+        btnAdblock.setTextColor(if (ad) 0xFF5EC8FF.toInt() else 0xFFEEF3FA.toInt())
+        val dns = prefs.getBoolean("dns1111", false)
+        btnDns.alpha = if (dns) 1f else 0.4f
+        btnDns.setTextColor(if (dns) 0xFFFFC94D.toInt() else 0xFFEEF3FA.toInt())
+    }
+
+    // ------------------------------------------------------------------ thoat app
+
+    private fun exitApp() {
+        saveTabs()
+        exiting = true
+        tabs.forEach { it.session.close() }
+        tabs.clear()
+        geckoView.releaseSession()
+        current = null
+        finishAndRemoveTask()
+        ui.postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 300)
     }
 
     // ------------------------------------------------------------------ toan man hinh
@@ -505,6 +636,7 @@ class MainActivity : Activity() {
     private fun setFullscreen(on: Boolean) {
         fullscreen = on
         toolbar.visibility = if (on) View.GONE else View.VISIBLE
+        bottomBar.visibility = if (on) View.GONE else View.VISIBLE
         current?.let { showProgress(it) }
         if (on) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
