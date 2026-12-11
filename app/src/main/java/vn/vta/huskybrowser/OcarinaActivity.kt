@@ -51,15 +51,17 @@ class OcarinaActivity : Activity() {
 
     companion object {
         const val EXTRA_RECORD = "record"
-        // 6 lo sao: C5 D5 E5 G5 A5 C6 (ngu cung)
-        val FREQS = doubleArrayOf(523.25, 587.33, 659.25, 783.99, 880.0, 1046.50)
-        val NOTE_NAMES = arrayOf("Đô", "Rê", "Mi", "Son", "La", "Đô²")
-        // Bai mo khoa mac dinh (sang tac rieng): Do Mi Son La Son Mi
-        const val DEFAULT_SONG = "0,2,3,4,3,2"
+        // 8 lo sao, du 1 quang tam: Re4 Mi Fa Son La Si Do Re5
+        const val HOLES = 8
+        val FREQS = doubleArrayOf(293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25, 587.33)
+        val NOTE_NAMES = arrayOf("Rê", "Mi", "Fa", "Son", "La", "Si", "Đô", "Rê²")
+        // Bai mo khoa mac dinh (sang tac rieng): Re Mi Son La Son Mi
+        const val DEFAULT_SONG = "0,1,3,4,3,1"
+        const val SONG_KEY = "unlockSong8"
 
         fun loadSong(ctx: Context): List<Int> =
-            (ctx.getSharedPreferences("husky", Context.MODE_PRIVATE).getString("unlockSong", DEFAULT_SONG) ?: DEFAULT_SONG)
-                .split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 0..5 }
+            (ctx.getSharedPreferences("husky", Context.MODE_PRIVATE).getString(SONG_KEY, DEFAULT_SONG) ?: DEFAULT_SONG)
+                .split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 0 until HOLES }
                 .ifEmpty { DEFAULT_SONG.split(',').map { it.toInt() } }
 
         fun immersive(a: Activity) {
@@ -86,7 +88,7 @@ class OcarinaActivity : Activity() {
 
     private lateinit var view: OcarinaView
     private var sound: SoundPool? = null
-    private val ids = IntArray(6)
+    private val ids = IntArray(HOLES)
     private var chimeId = 0
     private val played = mutableListOf<Int>()
     private var recordMode = false
@@ -172,7 +174,7 @@ class OcarinaActivity : Activity() {
             return
         }
         getSharedPreferences("husky", Context.MODE_PRIVATE).edit()
-            .putString("unlockSong", played.joinToString(",")).apply()
+            .putString(SONG_KEY, played.joinToString(",")).apply()
         Toast.makeText(this, "Đã lưu bài mở khóa (${played.size} nốt): " +
             played.joinToString(" ") { NOTE_NAMES[it] }, Toast.LENGTH_LONG).show()
         finish()
@@ -186,39 +188,64 @@ class OcarinaActivity : Activity() {
                 .setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
         ).build()
-        for (i in 0 until 6) {
-            val f = File(cacheDir, "ocarina_v1_$i.wav")
-            if (!f.exists()) writeWav(f, synth(doubleArrayOf(FREQS[i]), 0.95))
+        for (i in 0 until HOLES) {
+            val f = File(cacheDir, "ocarina_v2_$i.wav")
+            if (!f.exists()) writeWav(f, reverb(synth(doubleArrayOf(FREQS[i]), 1.1)))
             ids[i] = sp.load(f.path, 1)
         }
-        val c = File(cacheDir, "ocarina_v1_chime.wav")
-        if (!c.exists()) writeWav(c, chime())
+        val c = File(cacheDir, "ocarina_v2_chime.wav")
+        if (!c.exists()) writeWav(c, reverb(chime()))
         chimeId = sp.load(c.path, 1)
         runOnUiThread { if (isDestroyed) sp.release() else sound = sp }
     }
 
     private val RATE = 44100
 
+    // Tieng ocarina dat nung: gan nhu sin thuan (tieng rong, tron), hoi gio dau not,
+    // rung nhe (vibrato) va tieng vang
     private fun synth(freqs: DoubleArray, seconds: Double, startAt: DoubleArray? = null): ShortArray {
         val n = (RATE * seconds).toInt()
         val out = DoubleArray(n)
-        val rnd = Random(7)
+        val rnd = Random(11)
         freqs.forEachIndexed { k, freq ->
-            val s0 = ((startAt?.get(k) ?: 0.0) * RATE).toInt()
+            val st = startAt?.get(k) ?: 0.0
+            val s0 = (st * RATE).toInt()
+            val len = seconds - st
             var phase = 0.0
+            var noiseLp = 0.0
             for (j in s0 until n) {
                 val t = (j - s0).toDouble() / RATE
-                val len = seconds - (startAt?.get(k) ?: 0.0)
-                val vib = if (t > 0.18) 1 + 0.006 * sin(2 * PI * 5.2 * t) * min(1.0, (t - 0.18) * 4) else 1.0
+                val vibAmt = if (t > 0.22) min(1.0, (t - 0.22) * 3) else 0.0
+                val vib = 1 + 0.007 * vibAmt * sin(2 * PI * 5.4 * t)
                 phase += 2 * PI * freq * vib / RATE
-                val tone = sin(phase) + 0.12 * sin(2 * phase) + 0.04 * sin(3 * phase)
-                val breath = (rnd.nextDouble() - 0.5) * 0.05 * exp(-t * 6)
-                val attack = min(1.0, t / 0.035)
-                val release = min(1.0, max(0.0, (len - t) / 0.25))
-                out[j] += (tone + breath) * attack * release * 0.32
+                val tone = sin(phase) + 0.035 * sin(2 * phase) + 0.012 * sin(3 * phase)
+                // hoi gio: nhieu loc thap, manh luc dau (chiff) roi giu nhe
+                noiseLp += 0.18 * ((rnd.nextDouble() - 0.5) - noiseLp)
+                val breath = noiseLp * (0.9 * exp(-t * 30) + 0.12)
+                val attack = min(1.0, t / 0.06)
+                val trem = 1 + 0.03 * vibAmt * sin(2 * PI * 5.4 * t + 1.0)
+                val release = min(1.0, max(0.0, (len - t) / 0.35))
+                out[j] += (tone * attack * trem + breath) * release * 0.30
             }
         }
         return ShortArray(n) { (max(-1.0, min(1.0, out[it])) * 32000).toInt().toShort() }
+    }
+
+    // vang nhe nhu thoi trong phong da
+    private fun reverb(src: ShortArray): ShortArray {
+        val tail = (RATE * 0.7).toInt()
+        val n = src.size + tail
+        val x = DoubleArray(n) { if (it < src.size) src[it] / 32000.0 else 0.0 }
+        val y = DoubleArray(n)
+        val d1 = (RATE * 0.083).toInt(); val d2 = (RATE * 0.131).toInt(); val d3 = (RATE * 0.197).toInt()
+        for (i in 0 until n) {
+            var v = x[i]
+            if (i >= d1) v += 0.28 * y[i - d1]
+            if (i >= d2) v += 0.18 * y[i - d2]
+            if (i >= d3) v += 0.10 * y[i - d3]
+            y[i] = v
+        }
+        return ShortArray(n) { (max(-1.0, min(1.0, y[it] * 0.85)) * 32000).toInt().toShort() }
     }
 
     private fun chime(): ShortArray {
@@ -250,24 +277,25 @@ class OcarinaView(
 
     private val dp = resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val holeGlow = FloatArray(6)
-    private val holeColors = intArrayOf(0xFFFF8A80.toInt(), 0xFFFFD180.toInt(), 0xFFFFFF8D.toInt(),
-        0xFFA7FFEB.toInt(), 0xFF80D8FF.toInt(), 0xFFEA80FC.toInt())
+    private val holeGlow = FloatArray(OcarinaActivity.HOLES)
+    private val holeColors = intArrayOf(0xFFFF8A80.toInt(), 0xFFFFB074.toInt(), 0xFFFFE082.toInt(),
+        0xFFC5E99B.toInt(), 0xFFA7FFEB.toInt(), 0xFF80D8FF.toInt(), 0xFFB39DDB.toInt(), 0xFFEA80FC.toInt())
     private var notes: List<Int> = emptyList()
     private var notesAlpha = 1f
     private var celebrateT = -1f
     private val stars = List(70) { floatArrayOf(Random.nextFloat(), Random.nextFloat(), Random.nextFloat() * 1.6f + 0.6f, Random.nextFloat() * 6.28f) }
     private val floaters = mutableListOf<FloatArray>() // x, y, life, color
-    private val holes = Array(6) { floatArrayOf(0f, 0f) }
+    private val holes = Array(OcarinaActivity.HOLES) { floatArrayOf(0f, 0f) }
     private var holeR = 0f
     private val logo: Bitmap? = try { BitmapFactory.decodeResource(resources, R.drawable.vta_studio_logo) } catch (e: Exception) { null }
     private val t0 = SystemClock.uptimeMillis()
     private val pressed = HashMap<Int, Int>() // pointerId -> hole
 
-    // vi tri lo (theo ban kinh than sao): hang tren 4 lo, hang duoi 2 lo
+    // vi tri lo (theo ban kinh than sao): hang tren 5 lo (Re Mi Fa Son La), hang duoi 3 lo (Si Do Re2)
     private val holePos = arrayOf(
-        floatArrayOf(-0.38f, -0.22f), floatArrayOf(-0.08f, -0.36f), floatArrayOf(0.22f, -0.32f),
-        floatArrayOf(0.48f, -0.08f), floatArrayOf(-0.02f, 0.32f), floatArrayOf(0.30f, 0.30f)
+        floatArrayOf(-0.46f, -0.16f), floatArrayOf(-0.22f, -0.33f), floatArrayOf(0.04f, -0.40f),
+        floatArrayOf(0.30f, -0.33f), floatArrayOf(0.54f, -0.13f),
+        floatArrayOf(-0.10f, 0.32f), floatArrayOf(0.17f, 0.38f), floatArrayOf(0.43f, 0.25f)
     )
 
     init {
@@ -291,7 +319,7 @@ class OcarinaView(
     fun celebrate() { celebrateT = 0f }
 
     private fun tick() {
-        for (i in 0 until 6) holeGlow[i] = max(0f, holeGlow[i] - 0.035f)
+        for (i in 0 until OcarinaActivity.HOLES) holeGlow[i] = max(0f, holeGlow[i] - 0.035f)
         val it = floaters.iterator()
         while (it.hasNext()) {
             val f = it.next()
@@ -307,7 +335,7 @@ class OcarinaView(
                 val idx = e.actionIndex
                 val x = e.getX(idx); val y = e.getY(idx)
                 var best = -1; var bd = Float.MAX_VALUE
-                for (i in 0 until 6) {
+                for (i in 0 until OcarinaActivity.HOLES) {
                     val d = hypot(x - holes[i][0], y - holes[i][1])
                     if (d < holeR * 1.7f && d < bd) { bd = d; best = i }
                 }
@@ -356,7 +384,7 @@ class OcarinaView(
         val step = (right - left - 30 * dp) / maxShow
         show.forEachIndexed { k, n ->
             val x = left + 30 * dp + k * step
-            val y = staffTop + 4 * gap - n * (gap * 0.75f)
+            val y = staffTop + 4.5f * gap - n * (gap * 0.5f)
             p.color = holeColors[n]; p.alpha = (255 * notesAlpha).toInt()
             c.drawOval(RectF(x - 8 * dp, y - 6 * dp, x + 8 * dp, y + 6 * dp), p)
             p.strokeWidth = 2 * dp
@@ -367,7 +395,7 @@ class OcarinaView(
         // than sao
         val cx = w * 0.53f; val cy = h * 0.55f
         val rx = min(w * 0.40f, h * 0.30f); val ry = rx * 0.62f
-        holeR = rx * 0.105f
+        holeR = rx * 0.092f
         c.save(); c.rotate(-8f, cx, cy)
         // ong thoi
         p.color = 0xFF7A4425.toInt()
@@ -391,12 +419,12 @@ class OcarinaView(
 
         // lo sao (tinh toa do sau khi xoay)
         val rad = Math.toRadians(-8.0)
-        for (i in 0 until 6) {
+        for (i in 0 until OcarinaActivity.HOLES) {
             val lx = holePos[i][0] * rx; val ly = holePos[i][1] * ry
             val x = cx + (lx * kotlin.math.cos(rad) - ly * sin(rad)).toFloat()
             val y = cy + (lx * sin(rad) + ly * kotlin.math.cos(rad)).toFloat()
             holes[i][0] = x; holes[i][1] = y
-            val r = holeR * (if (i >= 4) 0.85f else 1f)
+            val r = holeR * (if (i >= 5) 0.88f else 1f)
             if (holeGlow[i] > 0f) {
                 p.shader = RadialGradient(x, y, r * 3f, intArrayOf(holeColors[i] and 0x00FFFFFF or ((180 * holeGlow[i]).toInt() shl 24), 0x00000000),
                     null, Shader.TileMode.CLAMP)
