@@ -119,10 +119,23 @@ class MainActivity : Activity() {
     private val ports = mutableListOf<WebExtension.Port>()
     private lateinit var gestureLayer: VideoGestureLayer
     private lateinit var skipBtn: TextView
+    private lateinit var rotateBtn: TextView
     private var videoStateCache: Pair<Double, Double>? = null
     private var sleepAt = 0L
     private val sleepRun = Runnable { sleepNow() }
-    private val hideSkip = Runnable { skipBtn.animate().alpha(0f).setDuration(300).withEndAction { if (skipBtn.alpha == 0f) skipBtn.visibility = View.GONE }.start() }
+    private val hideSkip = Runnable {
+        for (b in arrayOf(skipBtn, rotateBtn))
+            b.animate().alpha(0f).setDuration(300).withEndAction { if (b.alpha == 0f) b.visibility = View.GONE }.start()
+    }
+
+    // Huong man hinh khi xem phim toan man hinh: 0 = ngang, 1 = doc, 2 = tu xoay theo may
+    private val ORIENT_NAMES = arrayOf("Màn hình ngang", "Màn hình dọc", "Tự xoay theo máy")
+    private val ORIENT_ICONS = arrayOf("📺 Ngang", "📱 Dọc", "🔄 Tự xoay")
+    private fun fsOrientation() = when (prefs.getInt("fsOrient", 0)) {
+        1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        2 -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
     private val ui = Handler(Looper.getMainLooper())
     private val hideHud = Runnable { hud.visibility = View.GONE }
 
@@ -883,14 +896,39 @@ class MainActivity : Activity() {
         parent.addView(skipBtn, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.END).apply {
             rightMargin = (24 * dp).toInt(); bottomMargin = (70 * dp).toInt()
         })
+        // nut xoay man hinh (ngang / doc / tu xoay) khi xem toan man hinh
+        rotateBtn = TextView(this).apply {
+            text = ORIENT_ICONS[prefs.getInt("fsOrient", 0).coerceIn(0, 2)]
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 14f
+            setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 22 * dp; setColor(0x99000000.toInt()); setStroke((1 * dp).toInt(), 0x66FFFFFF)
+            }
+            visibility = View.GONE
+            setOnClickListener {
+                val next = (prefs.getInt("fsOrient", 0) + 1) % 3
+                prefs.edit().putInt("fsOrient", next).apply()
+                text = ORIENT_ICONS[next]
+                if (fullscreen) requestedOrientation = fsOrientation()
+                showHud(ORIENT_ICONS[next].substringBefore(' '), ORIENT_NAMES[next], -1)
+                ui.removeCallbacks(hideHud); ui.postDelayed(hideHud, 900)
+                showSkip()
+            }
+        }
+        parent.addView(rotateBtn, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END).apply {
+            rightMargin = (24 * dp).toInt(); topMargin = (24 * dp).toInt()
+        })
         hud.bringToFront()
     }
 
     private fun showSkip() {
         if (!fullscreen) return
-        skipBtn.animate().cancel()
-        skipBtn.alpha = 1f
-        skipBtn.visibility = View.VISIBLE
+        for (b in arrayOf(skipBtn, rotateBtn)) {
+            b.animate().cancel()
+            b.alpha = 1f
+            b.visibility = View.VISIBLE
+        }
         skipBtn.removeCallbacks(hideSkip)
         skipBtn.postDelayed(hideSkip, 4000)
     }
@@ -1122,10 +1160,12 @@ class MainActivity : Activity() {
         bottomBar.visibility = if (on) View.GONE else View.VISIBLE
         current?.let { showProgress(it) }
         gestureLayer.visibility = if (on && prefs.getBoolean("gestures", true)) View.VISIBLE else View.GONE
-        if (on) showSkip() else { skipBtn.removeCallbacks(hideSkip); skipBtn.visibility = View.GONE }
+        if (on) showSkip() else {
+            skipBtn.removeCallbacks(hideSkip); skipBtn.visibility = View.GONE; rotateBtn.visibility = View.GONE
+        }
         if (on) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            requestedOrientation = fsOrientation()
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
