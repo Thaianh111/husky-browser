@@ -24,6 +24,9 @@ android {
             storePassword = "huskyvta"
             keyAlias = "husky"
             keyPassword = "huskyvta"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
