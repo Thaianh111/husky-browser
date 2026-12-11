@@ -58,8 +58,9 @@ class OcarinaActivity : Activity() {
         // Bai mo khoa mac dinh (sang tac rieng): Re Mi Son La Son Mi
         const val DEFAULT_SONG = "0,1,3,4,3,1"
         const val SONG_KEY = "unlockSong8"
-        // 3 kieu tieng: 0 = Am (gom, mac dinh), 1 = Tram (thap 1 quang tam), 2 = Trong (mong, cao)
-        val TONE_NAMES = arrayOf("Ấm", "Trầm", "Trong")
+        // 4 kieu tieng: 0 = Am (gom), 1 = Tram, 2 = Trong, 3 = Sao truc (mac dinh)
+        val TONE_NAMES = arrayOf("Ấm", "Trầm", "Trong", "Sáo trúc")
+        const val DEFAULT_TONE = 3
 
         fun loadSong(ctx: Context): List<Int> =
             (ctx.getSharedPreferences("husky", Context.MODE_PRIVATE).getString(SONG_KEY, DEFAULT_SONG) ?: DEFAULT_SONG)
@@ -206,7 +207,7 @@ class OcarinaActivity : Activity() {
 
     // ------------------------------------------------------------------ am thanh sao (tu tong hop)
 
-    private fun tone() = getSharedPreferences("husky", Context.MODE_PRIVATE).getInt("ocTone", 0).coerceIn(0, 2)
+    private fun tone() = getSharedPreferences("husky", Context.MODE_PRIVATE).getInt("ocTone", DEFAULT_TONE).coerceIn(0, 3)
 
     private fun buildSounds() {
         val tn = tone()
@@ -214,8 +215,10 @@ class OcarinaActivity : Activity() {
         val harm = when (tn) {
             0 -> doubleArrayOf(1.0, 0.30, 0.14, 0.06, 0.025)
             1 -> doubleArrayOf(1.0, 0.38, 0.20, 0.09, 0.04)
+            3 -> doubleArrayOf(1.0, 0.42, 0.24, 0.13, 0.07, 0.035, 0.015)
             else -> doubleArrayOf(1.0, 0.035, 0.012)
         }
+        val truc = tn == 3
         val mult = if (tn == 1) 0.5 else 1.0
         val sp = SoundPool.Builder().setMaxStreams(8).setAudioAttributes(
             AudioAttributes.Builder()
@@ -223,8 +226,9 @@ class OcarinaActivity : Activity() {
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
         ).build()
         for (i in 0 until HOLES) {
-            val f = File(cacheDir, "ocarina_v3_t${tn}_$i.wav")
-            if (!f.exists()) writeWav(f, reverb(synth(doubleArrayOf(FREQS[i] * mult), 1.1, harm = harm, chorus = tn != 2)))
+            val f = File(cacheDir, "ocarina_v4_t${tn}_$i.wav")
+            if (!f.exists()) writeWav(f, reverb(synth(doubleArrayOf(FREQS[i] * mult), if (truc) 1.3 else 1.1, harm = harm,
+                chorus = tn == 0 || tn == 1, bamboo = truc)))
             ids[i] = sp.load(f.path, 1)
         }
         val c = File(cacheDir, "ocarina_v2_chime.wav")
@@ -239,8 +243,13 @@ class OcarinaActivity : Activity() {
     // rung nhe (vibrato) va tieng vang
     private fun synth(
         freqs: DoubleArray, seconds: Double, startAt: DoubleArray? = null,
-        harm: DoubleArray = doubleArrayOf(1.0, 0.035, 0.012), chorus: Boolean = false
+        harm: DoubleArray = doubleArrayOf(1.0, 0.035, 0.012), chorus: Boolean = false,
+        bamboo: Boolean = false
     ): ShortArray {
+        // sao truc: nhieu hoi gio, vao not luyen tu duoi len, rung sau va mem hon
+        val vibDelay = if (bamboo) 0.30 else 0.22
+        val vibDepth = if (bamboo) 0.012 else 0.007
+        val vibRate = if (bamboo) 5.8 else 5.4
         val hsum = harm.sum()
         val n = (RATE * seconds).toInt()
         val out = DoubleArray(n)
@@ -254,8 +263,9 @@ class OcarinaActivity : Activity() {
             var noiseLp = 0.0
             for (j in s0 until n) {
                 val t = (j - s0).toDouble() / RATE
-                val vibAmt = if (t > 0.22) min(1.0, (t - 0.22) * 3) else 0.0
-                val vib = 1 + 0.007 * vibAmt * sin(2 * PI * 5.4 * t)
+                val vibAmt = if (t > vibDelay) min(1.0, (t - vibDelay) * 2.5) else 0.0
+                val scoop = if (bamboo) 1 - 0.035 * exp(-t * 28) else 1.0
+                val vib = scoop * (1 + vibDepth * vibAmt * sin(2 * PI * vibRate * t))
                 phase += 2 * PI * freq * vib / RATE
                 phase2 += 2 * PI * freq * 1.0025 * vib / RATE
                 var tone = 0.0
@@ -269,9 +279,10 @@ class OcarinaActivity : Activity() {
                 tone /= hsum * 0.75
                 // hoi gio: nhieu loc thap, manh luc dau (chiff) roi giu nhe
                 noiseLp += 0.18 * ((rnd.nextDouble() - 0.5) - noiseLp)
-                val breath = noiseLp * (0.9 * exp(-t * 30) + 0.12)
+                val breath = if (bamboo) noiseLp * (1.3 * exp(-t * 22) + 0.38)
+                             else noiseLp * (0.9 * exp(-t * 30) + 0.12)
                 val attack = min(1.0, t / 0.06)
-                val trem = 1 + 0.03 * vibAmt * sin(2 * PI * 5.4 * t + 1.0)
+                val trem = 1 + (if (bamboo) 0.08 else 0.03) * vibAmt * sin(2 * PI * vibRate * t + 1.0)
                 val release = min(1.0, max(0.0, (len - t) / 0.35))
                 out[j] += (tone * attack * trem + breath) * release * 0.30
             }
