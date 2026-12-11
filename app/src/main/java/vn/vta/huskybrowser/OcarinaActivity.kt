@@ -51,13 +51,15 @@ class OcarinaActivity : Activity() {
 
     companion object {
         const val EXTRA_RECORD = "record"
-        // 8 lo sao, du 1 quang tam: Re4 Mi Fa Son La Si Do Re5
-        const val HOLES = 8
-        val FREQS = doubleArrayOf(293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25, 587.33)
-        val NOTE_NAMES = arrayOf("Rê", "Mi", "Fa", "Son", "La", "Si", "Đô", "Rê²")
+        // Sao 12 lo tong Do trung (Alto C): La4 -> Mi6, chu am Do5
+        const val HOLES = 12
+        val FREQS = doubleArrayOf(440.00, 493.88, 523.25, 587.33, 659.25, 698.46, 783.99,
+            880.00, 987.77, 1046.50, 1174.66, 1318.51)
+        val NOTE_NAMES = arrayOf("La thấp", "Si thấp", "Đô", "Rê", "Mi", "Fa", "Son",
+            "La", "Si", "Đô cao", "Rê cao", "Mi cao")
         // Bai mo khoa mac dinh (sang tac rieng): Re Mi Son La Son Mi
-        const val DEFAULT_SONG = "0,1,3,4,3,1"
-        const val SONG_KEY = "unlockSong8"
+        const val DEFAULT_SONG = "3,4,6,7,6,4"
+        const val SONG_KEY = "unlockSong12"
         // 4 kieu tieng: 0 = Am (gom), 1 = Tram, 2 = Trong, 3 = Sao truc (mac dinh)
         val TONE_NAMES = arrayOf("Ấm", "Trầm", "Trong", "Sáo trúc")
         const val DEFAULT_TONE = 3
@@ -226,7 +228,7 @@ class OcarinaActivity : Activity() {
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
         ).build()
         for (i in 0 until HOLES) {
-            val f = File(cacheDir, "ocarina_v4_t${tn}_$i.wav")
+            val f = File(cacheDir, "ocarina_v5_t${tn}_$i.wav")
             if (!f.exists()) writeWav(f, reverb(synth(doubleArrayOf(FREQS[i] * mult), if (truc) 1.3 else 1.1, harm = harm,
                 chorus = tn == 0 || tn == 1, bamboo = truc)))
             ids[i] = sp.load(f.path, 1)
@@ -337,8 +339,9 @@ class OcarinaView(
     private val dp = resources.displayMetrics.density
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val holeGlow = FloatArray(OcarinaActivity.HOLES)
-    private val holeColors = intArrayOf(0xFFFF8A80.toInt(), 0xFFFFB074.toInt(), 0xFFFFE082.toInt(),
-        0xFFC5E99B.toInt(), 0xFFA7FFEB.toInt(), 0xFF80D8FF.toInt(), 0xFFB39DDB.toInt(), 0xFFEA80FC.toInt())
+    private val holeColors = intArrayOf(0xFFFF8A80.toInt(), 0xFFFF9E80.toInt(), 0xFFFFB74D.toInt(),
+        0xFFFFE082.toInt(), 0xFFE6EE9C.toInt(), 0xFFC5E99B.toInt(), 0xFFA7FFEB.toInt(),
+        0xFF80DEEA.toInt(), 0xFF80D8FF.toInt(), 0xFF9FA8DA.toInt(), 0xFFB39DDB.toInt(), 0xFFEA80FC.toInt())
     private var notes: List<Int> = emptyList()
     private var notesAlpha = 1f
     private var celebrateT = -1f
@@ -350,11 +353,15 @@ class OcarinaView(
     private val t0 = SystemClock.uptimeMillis()
     private val pressed = HashMap<Int, Int>() // pointerId -> hole
 
-    // vi tri lo (theo ban kinh than sao): hang tren 5 lo (Re Mi Fa Son La), hang duoi 3 lo (Si Do Re2)
+    // Sao gom men ngoc hinh giot nuoc (kieu ocarina ngang 12 lo).
+    // Vi tri lo theo don vi S: x, y, co lo. Hang tren (trai->phai): La thap Si thap Do Re Mi Fa Son
+    // Hang duoi (trai->phai): La Si Do cao Re cao Mi cao
     private val holePos = arrayOf(
-        floatArrayOf(-0.46f, -0.16f), floatArrayOf(-0.22f, -0.33f), floatArrayOf(0.04f, -0.40f),
-        floatArrayOf(0.30f, -0.33f), floatArrayOf(0.54f, -0.13f),
-        floatArrayOf(-0.10f, 0.32f), floatArrayOf(0.17f, 0.38f), floatArrayOf(0.43f, 0.25f)
+        floatArrayOf(-0.80f, 0.02f, 0.55f), floatArrayOf(-0.63f, -0.13f, 0.62f), floatArrayOf(-0.40f, -0.25f, 1f),
+        floatArrayOf(-0.15f, -0.33f, 1f), floatArrayOf(0.10f, -0.36f, 0.95f), floatArrayOf(0.34f, -0.33f, 0.9f),
+        floatArrayOf(0.62f, -0.16f, 0.9f),
+        floatArrayOf(-0.32f, 0.22f, 1f), floatArrayOf(-0.04f, 0.29f, 1f), floatArrayOf(0.24f, 0.32f, 1.05f),
+        floatArrayOf(0.52f, 0.29f, 1.05f), floatArrayOf(0.80f, 0.15f, 1f)
     )
 
     init {
@@ -396,7 +403,7 @@ class OcarinaView(
                 var best = -1; var bd = Float.MAX_VALUE
                 for (i in 0 until OcarinaActivity.HOLES) {
                     val d = hypot(x - holes[i][0], y - holes[i][1])
-                    if (d < holeR * 1.7f && d < bd) { bd = d; best = i }
+                    if (d < holeR * 1.45f && d < bd) { bd = d; best = i }
                 }
                 if (best >= 0) {
                     pressed[e.getPointerId(idx)] = best
@@ -443,7 +450,7 @@ class OcarinaView(
         val step = (right - left - 30 * dp) / maxShow
         show.forEachIndexed { k, n ->
             val x = left + 30 * dp + k * step
-            val y = staffTop + 4.5f * gap - n * (gap * 0.5f)
+            val y = staffTop + 5.5f * gap - n * (gap * 0.5f)
             p.color = holeColors[n]; p.alpha = (255 * notesAlpha).toInt()
             c.drawOval(RectF(x - 8 * dp, y - 6 * dp, x + 8 * dp, y + 6 * dp), p)
             p.strokeWidth = 2 * dp
@@ -451,46 +458,64 @@ class OcarinaView(
             p.alpha = 255
         }
 
-        // than sao
-        val cx = w * 0.53f; val cy = h * 0.55f
-        val rx = min(w * 0.40f, h * 0.30f); val ry = rx * 0.62f
-        holeR = rx * 0.092f
-        c.save(); c.rotate(-8f, cx, cy)
-        // ong thoi
-        p.color = 0xFF7A4425.toInt()
-        c.drawRoundRect(RectF(cx - rx * 1.32f, cy - ry * 0.42f, cx - rx * 0.7f, cy - ry * 0.02f), ry * 0.2f, ry * 0.2f, p)
-        val body = Path().apply { addOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), Path.Direction.CW) }
-        p.shader = RadialGradient(cx - rx * 0.3f, cy - ry * 0.5f, rx * 1.5f,
-            intArrayOf(0xFFE3A06A.toInt(), 0xFFB86B3C.toInt(), 0xFF7E4122.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        // than sao gom men ngoc
+        val cx = w * 0.48f; val cy = h * 0.62f
+        val S = min(w * 0.42f, h * 0.30f)
+        fun X(v: Float) = cx + v * S
+        fun Y(v: Float) = cy + v * S
+        holeR = S * 0.075f
+        // co sao (ong thoi) + dai vang co dau chan husky
+        val mouth = Path().apply {
+            moveTo(X(0.52f), Y(-0.50f)); lineTo(X(0.56f), Y(-0.98f))
+            cubicTo(X(0.58f), Y(-1.08f), X(0.80f), Y(-1.08f), X(0.82f), Y(-0.98f))
+            lineTo(X(0.88f), Y(-0.48f)); close()
+        }
+        p.shader = LinearGradient(X(0.52f), 0f, X(0.88f), 0f,
+            intArrayOf(0xFF4E9C86.toInt(), 0xFFA9DECB.toInt(), 0xFF2F6B5C.toInt()), floatArrayOf(0f, 0.4f, 1f), Shader.TileMode.CLAMP)
+        c.drawPath(mouth, p); p.shader = null
+        p.color = 0xFFC9A24A.toInt()
+        c.drawRoundRect(RectF(X(0.53f), Y(-0.80f), X(0.86f), Y(-0.67f)), 3 * dp, 3 * dp, p)
+        p.color = 0xFF5A3A10.toInt()
+        val pawX = X(0.695f); val pawY = Y(-0.735f)
+        c.drawCircle(pawX, pawY + S * 0.02f, S * 0.026f, p)
+        for (d in arrayOf(floatArrayOf(-0.03f, -0.015f), floatArrayOf(-0.01f, -0.032f), floatArrayOf(0.012f, -0.032f), floatArrayOf(0.032f, -0.015f)))
+            c.drawCircle(pawX + d[0] * S, pawY + d[1] * S, S * 0.012f, p)
+        // than hinh giot nuoc
+        val body = Path().apply {
+            moveTo(X(-1.05f), Y(0.08f))
+            cubicTo(X(-0.95f), Y(-0.14f), X(-0.45f), Y(-0.50f), X(0.30f), Y(-0.56f))
+            cubicTo(X(0.85f), Y(-0.60f), X(1.08f), Y(-0.30f), X(1.08f), Y(0.04f))
+            cubicTo(X(1.08f), Y(0.42f), X(0.78f), Y(0.60f), X(0.30f), Y(0.57f))
+            cubicTo(X(-0.35f), Y(0.52f), X(-0.92f), Y(0.30f), X(-1.05f), Y(0.08f))
+            close()
+        }
+        p.shader = RadialGradient(X(-0.25f), Y(-0.35f), S * 1.5f,
+            intArrayOf(0xFFC6EBDD.toInt(), 0xFF6DB8A0.toInt(), 0xFF2D6656.toInt()), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
         c.drawPath(body, p); p.shader = null
-        // vet sang
-        p.color = 0x40FFFFFF
-        c.drawOval(RectF(cx - rx * 0.6f, cy - ry * 0.85f, cx + rx * 0.4f, cy - ry * 0.55f), p)
-        // lo thoi gio
-        p.color = 0xFF3A1C0E.toInt()
-        c.drawRoundRect(RectF(cx - rx * 0.78f, cy - ry * 0.38f, cx - rx * 0.6f, cy - ry * 0.2f), 4 * dp, 4 * dp, p)
-        // hoa van
-        p.style = Paint.Style.STROKE; p.strokeWidth = 2 * dp; p.color = 0x55FFE9A8
-        c.drawArc(RectF(cx - rx * 0.75f, cy - ry * 0.75f, cx + rx * 0.75f, cy + ry * 0.75f), 200f, 40f, false, p)
-        c.drawArc(RectF(cx - rx * 0.75f, cy - ry * 0.75f, cx + rx * 0.75f, cy + ry * 0.75f), 30f, 50f, false, p)
-        p.style = Paint.Style.FILL
-        c.restore()
+        // vet bong men
+        p.color = 0x59FFFFFF
+        val hl = Path().apply {
+            moveTo(X(-0.55f), Y(-0.30f))
+            cubicTo(X(-0.30f), Y(-0.42f), X(0.20f), Y(-0.48f), X(0.50f), Y(-0.42f))
+            cubicTo(X(0.20f), Y(-0.40f), X(-0.20f), Y(-0.36f), X(-0.55f), Y(-0.30f)); close()
+        }
+        c.drawPath(hl, p)
+        // lo thoi gio (labium)
+        p.color = 0xFF173B32.toInt()
+        c.drawRoundRect(RectF(X(0.60f), Y(-0.50f), X(0.78f), Y(-0.44f)), 2 * dp, 2 * dp, p)
 
-        // lo sao (tinh toa do sau khi xoay)
-        val rad = Math.toRadians(-8.0)
+        // 12 lo sao
         for (i in 0 until OcarinaActivity.HOLES) {
-            val lx = holePos[i][0] * rx; val ly = holePos[i][1] * ry
-            val x = cx + (lx * kotlin.math.cos(rad) - ly * sin(rad)).toFloat()
-            val y = cy + (lx * sin(rad) + ly * kotlin.math.cos(rad)).toFloat()
+            val x = X(holePos[i][0]); val y = Y(holePos[i][1])
             holes[i][0] = x; holes[i][1] = y
-            val r = holeR * (if (i >= 5) 0.88f else 1f)
+            val r = holeR * holePos[i][2]
             if (holeGlow[i] > 0f) {
                 p.shader = RadialGradient(x, y, r * 3f, intArrayOf(holeColors[i] and 0x00FFFFFF or ((180 * holeGlow[i]).toInt() shl 24), 0x00000000),
                     null, Shader.TileMode.CLAMP)
                 c.drawCircle(x, y, r * 3f, p); p.shader = null
             }
-            p.color = 0xFF5A2E16.toInt(); c.drawCircle(x, y, r * 1.18f, p)
-            p.color = 0xFF2A1208.toInt(); c.drawCircle(x, y, r, p)
+            p.color = 0xFF3C7E6C.toInt(); c.drawCircle(x, y, r * 1.2f, p)
+            p.color = 0xFF0F2A23.toInt(); c.drawCircle(x, y, r, p)
             if (holeGlow[i] > 0f) { p.color = holeColors[i]; p.alpha = (255 * holeGlow[i]).toInt(); c.drawCircle(x, y, r * 0.55f, p); p.alpha = 255 }
         }
 
