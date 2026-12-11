@@ -8,7 +8,7 @@ val vCode = ((project.findProperty("huskyVersionCode") as String?) ?: "1").toInt
 
 android {
     namespace = "vn.vta.huskybrowser"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "vn.vta.huskybrowser"
