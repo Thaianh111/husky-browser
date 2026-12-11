@@ -29,15 +29,80 @@
     }
     return vids.length;
   }
+  // Video dang toan man hinh trong khung nay (neu co)
+  function fsVideo() {
+    const f = fsEl();
+    if (!f) return null;
+    if (f.tagName === "VIDEO") return f;
+    let best = null, area = 0;
+    for (const v of f.querySelectorAll("video")) {
+      const r = v.getBoundingClientRect();
+      const a = r.width * r.height;
+      if (a > area) { area = a; best = v; }
+    }
+    return best;
+  }
+  let holdRate = null;
   try {
     const port = browser.runtime.connectNative(APP);
     port.onMessage.addListener((m) => {
-      if (m && m.t === "rate") {
+      if (!m) return;
+      if (m.t === "rate") {
         forcedRate = Number(m.v) || 1;
         if (applyRate() > 0 && window === window.top) { hud("⏩ " + forcedRate + "×", "Tốc độ phát"); hudHide(900); }
+        return;
+      }
+      if (m.t === "pauseAll") {
+        for (const v of document.getElementsByTagName("video")) v.pause();
+        for (const a of document.getElementsByTagName("audio")) a.pause();
+        return;
+      }
+      const v = fsVideo();
+      if (!v) return;
+      if (m.t === "state") {
+        port.postMessage({ t: "state", c: v.currentTime, d: isFinite(v.duration) ? v.duration : -1 });
+      } else if (m.t === "seekTo") {
+        const d = v.duration;
+        v.currentTime = Math.max(0, isFinite(d) ? Math.min(d - 0.5, m.v) : m.v);
+      } else if (m.t === "seekBy") {
+        const d = v.duration;
+        const t = v.currentTime + Number(m.s);
+        v.currentTime = Math.max(0, isFinite(d) ? Math.min(d - 0.5, t) : t);
+      } else if (m.t === "hold") {
+        if (m.on) { holdRate = v.playbackRate; v.playbackRate = 2; }
+        else { v.playbackRate = holdRate || forcedRate || 1; holdRate = null; }
       }
     });
   } catch (e) {}
+
+  // ---------- xem tiep cho dang do
+  const posKey = () => location.href.split("#")[0];
+  let lastSave = 0;
+  document.addEventListener("timeupdate", (e) => {
+    const v = e.target;
+    if (!v || v.tagName !== "VIDEO" || !isFinite(v.duration) || v.duration < 120) return;
+    const now = Date.now();
+    if (now - lastSave < 5000) return;
+    lastSave = now;
+    send({ t: "pos", k: posKey(), c: v.currentTime, d: v.duration });
+  }, true);
+  const resumed = new WeakSet();
+  document.addEventListener("loadedmetadata", (e) => {
+    const v = e.target;
+    if (!v || v.tagName !== "VIDEO" || resumed.has(v) || !isFinite(v.duration) || v.duration < 120) return;
+    resumed.add(v);
+    send({ t: "getpos", k: posKey() }).then((r) => {
+      if (r && r.c > 30 && r.c < v.duration - 60 && v.currentTime < r.c - 10) {
+        v.currentTime = r.c;
+        hud("▶ Xem tiếp từ " + fmt(r.c), fmt(r.c) + " / " + fmt(v.duration));
+        hudHide(2000);
+      }
+    });
+  }, true);
+  document.addEventListener("ended", (e) => {
+    const v = e.target;
+    if (v && v.tagName === "VIDEO" && isFinite(v.duration) && v.duration >= 120) send({ t: "pos", k: posKey(), c: 0, d: v.duration });
+  }, true);
   document.addEventListener("play", (e) => {
     const v = e.target;
     if (v && v.tagName === "VIDEO" && forcedRate !== 1 && v.playbackRate !== forcedRate && !(g && g.mode === "long")) {

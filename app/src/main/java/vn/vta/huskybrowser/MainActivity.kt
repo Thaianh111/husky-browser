@@ -14,6 +14,9 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.widget.FrameLayout
 import android.app.PictureInPictureParams
 import android.content.res.Configuration
 import android.util.Rational
@@ -54,7 +57,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val TAG = "HuskyBrowser"
-        private const val HOME = "https://www.google.com/"
+        private const val GOOGLE = "https://www.google.com/"
         private const val EXT_ID = "gestures@huskybrowser.vta"
         private const val EXT_URL = "resource://android/assets/gestures/"
         private const val NATIVE_APP = "huskyApp"
@@ -81,6 +84,8 @@ class MainActivity : Activity() {
         var sleeping = false
         var media: MediaSession? = null
         var mediaPlaying = false
+        var posState: MediaSession.PositionState? = null
+        var posTime = 0L
         var videoW = 0L
         var videoH = 0L
         var url: String = ""
@@ -112,8 +117,20 @@ class MainActivity : Activity() {
     private var internalNav = false
     private var pendingFile: Pair<PromptDelegate.FilePrompt, GeckoResult<PromptDelegate.PromptResponse>>? = null
     private val ports = mutableListOf<WebExtension.Port>()
+    private lateinit var gestureLayer: VideoGestureLayer
+    private lateinit var skipBtn: TextView
+    private var videoStateCache: Pair<Double, Double>? = null
+    private var sleepAt = 0L
+    private val sleepRun = Runnable { sleepNow() }
+    private val hideSkip = Runnable { skipBtn.animate().alpha(0f).setDuration(300).withEndAction { if (skipBtn.alpha == 0f) skipBtn.visibility = View.GONE }.start() }
     private val ui = Handler(Looper.getMainLooper())
     private val hideHud = Runnable { hud.visibility = View.GONE }
+
+    // Trang chu rieng (nam trong tien ich gan san); chua san sang thi dung Google
+    private fun homeUrl(): String {
+        val base = gestureExt?.metaData?.baseUrl ?: return GOOGLE
+        return (if (base.endsWith("/")) base else "$base/") + "home.html"
+    }
 
     private val versionName: String
         get() = try {
@@ -149,6 +166,7 @@ class MainActivity : Activity() {
         hudText = findViewById(R.id.hudText)
         hudSub = findViewById(R.id.hudSub)
         hudBar = findViewById(R.id.hudBar)
+        setupGestureLayer()
 
         val rt = runtime ?: GeckoRuntime.create(
             applicationContext,
@@ -195,7 +213,7 @@ class MainActivity : Activity() {
                 true
             } else false
         }
-        findViewById<ImageButton>(R.id.btnHome).setOnClickListener { current?.session?.loadUri(HOME) }
+        findViewById<ImageButton>(R.id.btnHome).setOnClickListener { current?.session?.loadUri(homeUrl()) }
         btnTabs.setOnClickListener { showTabs() }
         findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
         findViewById<View>(R.id.btnReload).setOnClickListener { current?.session?.reload() }
@@ -223,7 +241,7 @@ class MainActivity : Activity() {
         val saved = prefs.getString("tabs", "")!!.split('\n').filter { it.isNotBlank() }
         val incoming = intentUrl(intent)
         if (saved.isEmpty() && incoming == null) {
-            newTab(HOME)
+            newTab(homeUrl())
         } else {
             saved.forEach { newTab(it, select = false) }
             val idx = prefs.getInt("cur", 0).coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
@@ -319,7 +337,7 @@ class MainActivity : Activity() {
 
     private fun saveTabs() {
         prefs.edit()
-            .putString("tabs", tabs.filter { !it.incognito }.joinToString("\n") { it.url.ifBlank { HOME } })
+            .putString("tabs", tabs.filter { !it.incognito }.joinToString("\n") { it.url.ifBlank { homeUrl() } })
             .putInt("cur", tabs.filter { !it.incognito }.indexOf(current).coerceAtLeast(0))
             .commit()
     }
@@ -366,6 +384,13 @@ class MainActivity : Activity() {
             ports.add(port)
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onDisconnect(port: WebExtension.Port) { ports.remove(port) }
+                override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                    val m = message as? JSONObject ?: return
+                    if (m.optString("t") == "state" && port.sender.session === current?.session) {
+                        val d = m.optDouble("d", -1.0)
+                        if (d > 0) videoStateCache = Pair(m.optDouble("c", 0.0), d)
+                    }
+                }
             })
             val r = prefs.getFloat("rate", 1f)
             if (r != 1f) port.postMessage(JSONObject().put("t", "rate").put("v", r.toDouble()))
@@ -408,6 +433,10 @@ class MainActivity : Activity() {
                         msg.optString("sub", ""),
                         msg.optInt("pct", -1)
                     )
+                    "pos" -> {
+                        if (sender.session?.settings?.usePrivateMode != true) savePos(msg.optString("k"), msg.optDouble("c"), msg.optDouble("d"))
+                    }
+                    "getpos" -> reply.put("c", getPos(msg.optString("k")))
                     "hudHide" -> {
                         ui.removeCallbacks(hideHud)
                         ui.postDelayed(hideHud, msg.optLong("delay", 500))
@@ -528,11 +557,11 @@ class MainActivity : Activity() {
             override fun onCrash(session: GeckoSession) {
                 session.close()
                 session.open(runtime!!)
-                session.loadUri(tab.url.ifBlank { HOME })
+                session.loadUri(tab.url.ifBlank { homeUrl() })
             }
             override fun onKill(session: GeckoSession) {
                 session.open(runtime!!)
-                session.loadUri(tab.url.ifBlank { HOME })
+                session.loadUri(tab.url.ifBlank { homeUrl() })
             }
         }
 
@@ -568,6 +597,9 @@ class MainActivity : Activity() {
                     MediaService.title = meta.title ?: tab.title
                     MediaService.update(this@MainActivity)
                 }
+            }
+            override fun onPositionState(session: GeckoSession, mediaSession: MediaSession, state: MediaSession.PositionState) {
+                tab.posState = state; tab.posTime = SystemClock.elapsedRealtime()
             }
             override fun onFullscreen(session: GeckoSession, mediaSession: MediaSession, enabled: Boolean, meta: MediaSession.ElementMetadata?) {
                 if (meta != null) { tab.videoW = meta.width; tab.videoH = meta.height }
@@ -614,7 +646,7 @@ class MainActivity : Activity() {
         if (tab.sleeping || !tab.session.isOpen) {
             tab.session.open(runtime!!)
             attachExtension(tab.session)
-            tab.session.loadUri(tab.url.ifBlank { HOME })
+            tab.session.loadUri(tab.url.ifBlank { homeUrl() })
             tab.sleeping = false
         }
         toolbar.setBackgroundColor(if (tab.incognito) 0xFF3B2A5C.toInt() else getColor(R.color.husky_bar))
@@ -636,7 +668,7 @@ class MainActivity : Activity() {
         }
         if (tab.session.isOpen) tab.session.close()
         if (MediaService.media === tab.media && tab.media != null) MediaService.stop(this)
-        if (tabs.isEmpty()) newTab(HOME)
+        if (tabs.isEmpty()) newTab(homeUrl())
         else if (current == null) selectTab(tabs[(idx - 1).coerceAtLeast(0)])
         else updateTabCount()
     }
@@ -646,7 +678,7 @@ class MainActivity : Activity() {
     }
 
     private fun showUrl(tab: Tab) {
-        if (!urlBar.hasFocus()) urlBar.setText(tab.url)
+        if (!urlBar.hasFocus()) urlBar.setText(if (tab.url.startsWith("moz-extension:")) "" else tab.url)
     }
 
     private fun showProgress(tab: Tab) {
@@ -663,7 +695,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Các tab (${tabs.size})")
             .setItems(names.toTypedArray()) { _, which ->
-                if (which == tabs.size) newTab(HOME) else selectTab(tabs[which])
+                if (which == tabs.size) newTab(homeUrl()) else selectTab(tabs[which])
             }
             .setNeutralButton("Đóng tab này") { _, _ -> current?.let { closeTab(it) } }
             .setNegativeButton("Đóng tất cả") { _, _ ->
@@ -705,6 +737,7 @@ class MainActivity : Activity() {
         item(4, "＋  Tab mới")
         item(5, "🕶  Tab ẩn danh mới")
         item(6, "⏩  Tốc độ phát (${fmtRate(prefs.getFloat("rate", 1f))})")
+        item(19, if (sleepAt > 0) "⏲  Hẹn giờ tắt phim (còn ${((sleepAt - System.currentTimeMillis()) / 60000 + 1)} phút)" else "⏲  Hẹn giờ tắt phim")
         check(7, "🌙  Chế độ tối cho web", "darkWeb", false)
         check(8, "📺  Video nổi khi thoát ra", "pip", true)
         check(9, "🎧  Phát tiếp khi tắt màn hình", "bgPlay", true)
@@ -731,8 +764,8 @@ class MainActivity : Activity() {
                 3 -> showList("Lịch sử", Store.history(prefs), { Store.removeHistory(prefs, it) }) {
                     Store.clearHistory(prefs); toast("Đã xóa lịch sử")
                 }
-                4 -> newTab(HOME)
-                5 -> { newTab(HOME, incognito = true); toast("Tab ẩn danh: không lưu lịch sử, cookie") }
+                4 -> newTab(homeUrl())
+                5 -> { newTab(homeUrl(), incognito = true); toast("Tab ẩn danh: không lưu lịch sử, cookie") }
                 6 -> pickRate()
                 7 -> {
                     val on = flip("darkWeb", false)
@@ -776,11 +809,137 @@ class MainActivity : Activity() {
                     .setPositiveButton("OK", null)
                     .show()
                 17 -> showAbout()
+                19 -> pickSleep()
                 18 -> exitApp()
             }
             true
         }
         m.show()
+    }
+
+    // ------------------------------------------------------------------ lop vuot video toan man hinh
+
+    private fun currentPorts() = ports.filter { it.sender.session === current?.session }
+
+    private fun postAll(msg: JSONObject) = currentPorts().forEach { try { it.postMessage(msg) } catch (e: Exception) { } }
+
+    private fun mediaNow(): Pair<Double, Double>? {
+        val t = current ?: return null
+        val st = t.posState ?: return null
+        if (st.duration <= 0) return null
+        val pos = if (t.mediaPlaying) st.position + (SystemClock.elapsedRealtime() - t.posTime) / 1000.0 * st.playbackRate else st.position
+        return Pair(pos.coerceIn(0.0, st.duration), st.duration)
+    }
+
+    private fun setupGestureLayer() {
+        val parent = geckoView.parent as FrameLayout
+        gestureLayer = VideoGestureLayer(this, object : VideoGestureLayer.Host {
+            override fun forwardTouch(ev: MotionEvent) { geckoView.dispatchTouchEvent(ev) }
+            override fun volume() = Pair(audio.getStreamVolume(AudioManager.STREAM_MUSIC), audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            override fun setVolume(v: Int) = audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+            override fun brightness() = currentBrightness()
+            override fun setBrightness(v: Float) {
+                val lp = window.attributes; lp.screenBrightness = v; window.attributes = lp
+            }
+            override fun requestVideoState() {
+                videoStateCache = null
+                postAll(JSONObject().put("t", "state"))
+            }
+            override fun videoState() = videoStateCache ?: mediaNow()
+            override fun seekTo(sec: Double) {
+                postAll(JSONObject().put("t", "seekTo").put("v", sec))
+                if (currentPorts().isEmpty()) current?.media?.seekTo(sec, true)
+            }
+            override fun seekBy(sec: Double) {
+                if (currentPorts().isNotEmpty()) postAll(JSONObject().put("t", "seekBy").put("s", sec))
+                else mediaNow()?.let { current?.media?.seekTo((it.first + sec).coerceIn(0.0, it.second), true) }
+            }
+            override fun hold2x(on: Boolean) { postAll(JSONObject().put("t", "hold").put("on", on)) }
+            override fun hud(text: String, sub: String, pct: Int) = showHud(text, sub, pct)
+            override fun hudHide(delay: Long) { ui.removeCallbacks(hideHud); ui.postDelayed(hideHud, delay) }
+            override fun onAnyTouch() = showSkip()
+        })
+        gestureLayer.visibility = View.GONE
+        parent.addView(gestureLayer, parent.indexOfChild(geckoView) + 1, FrameLayout.LayoutParams(-1, -1))
+
+        val dp = resources.displayMetrics.density
+        skipBtn = TextView(this).apply {
+            text = "⏭  +85s"
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 14f
+            setPadding((16 * dp).toInt(), (9 * dp).toInt(), (16 * dp).toInt(), (9 * dp).toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 22 * dp; setColor(0x99000000.toInt()); setStroke((1 * dp).toInt(), 0x66FFFFFF)
+            }
+            visibility = View.GONE
+            setOnClickListener {
+                if (currentPorts().isNotEmpty()) postAll(JSONObject().put("t", "seekBy").put("s", 85))
+                else mediaNow()?.let { m -> current?.media?.seekTo((m.first + 85).coerceIn(0.0, m.second), true) }
+                showHud("⏭ +85 giây", "Bỏ qua đoạn mở đầu", -1)
+                ui.removeCallbacks(hideHud); ui.postDelayed(hideHud, 900)
+                showSkip()
+            }
+        }
+        parent.addView(skipBtn, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.END).apply {
+            rightMargin = (24 * dp).toInt(); bottomMargin = (70 * dp).toInt()
+        })
+        hud.bringToFront()
+    }
+
+    private fun showSkip() {
+        if (!fullscreen) return
+        skipBtn.animate().cancel()
+        skipBtn.alpha = 1f
+        skipBtn.visibility = View.VISIBLE
+        skipBtn.removeCallbacks(hideSkip)
+        skipBtn.postDelayed(hideSkip, 4000)
+    }
+
+    // ------------------------------------------------------------------ xem tiep cho dang do
+
+    private fun savePos(key: String, cur: Double, dur: Double) {
+        if (key.isBlank()) return
+        val o = try { JSONObject(prefs.getString("positions", "{}")!!) } catch (e: Exception) { JSONObject() }
+        if (cur < 30 || cur > dur - 30) o.remove(key)
+        else o.put(key, JSONObject().put("c", cur).put("t", System.currentTimeMillis()))
+        if (o.length() > 200) {
+            // bo bot cac phim cu nhat
+            val keys = o.keys().asSequence().toList().sortedBy { o.optJSONObject(it)?.optLong("t") ?: 0L }
+            keys.take(o.length() - 200).forEach { o.remove(it) }
+        }
+        prefs.edit().putString("positions", o.toString()).apply()
+    }
+
+    private fun getPos(key: String): Double = try {
+        JSONObject(prefs.getString("positions", "{}")!!).optJSONObject(key)?.optDouble("c", 0.0) ?: 0.0
+    } catch (e: Exception) { 0.0 }
+
+    // ------------------------------------------------------------------ hen gio tat phim
+
+    private fun pickSleep() {
+        val mins = intArrayOf(15, 30, 45, 60, 90, 120)
+        val labels = mins.map { "$it phút" }.toMutableList()
+        if (sleepAt > 0) labels.add(0, "Hủy hẹn giờ")
+        AlertDialog.Builder(this)
+            .setTitle("Hẹn giờ tắt phim")
+            .setItems(labels.toTypedArray()) { _, i ->
+                ui.removeCallbacks(sleepRun)
+                val idx = if (sleepAt > 0) i - 1 else i
+                if (idx < 0) { sleepAt = 0; toast("Đã hủy hẹn giờ"); return@setItems }
+                sleepAt = System.currentTimeMillis() + mins[idx] * 60_000L
+                ui.postDelayed(sleepRun, mins[idx] * 60_000L)
+                toast("Phim sẽ tự dừng sau ${mins[idx]} phút")
+            }
+            .show()
+    }
+
+    private fun sleepNow() {
+        sleepAt = 0
+        val msg = JSONObject().put("t", "pauseAll")
+        ports.toList().forEach { try { it.postMessage(msg) } catch (e: Exception) { } }
+        tabs.forEach { it.media?.pause() }
+        MediaService.media?.pause()
+        toast("Hết giờ hẹn — đã dừng phim. Ngủ ngon nha anh 🌙")
     }
 
     private fun fmtRate(r: Float) = (if (r == r.toInt().toFloat()) r.toInt().toString() else r.toString()) + "×"
@@ -962,6 +1121,8 @@ class MainActivity : Activity() {
         toolbar.visibility = if (on) View.GONE else View.VISIBLE
         bottomBar.visibility = if (on) View.GONE else View.VISIBLE
         current?.let { showProgress(it) }
+        gestureLayer.visibility = if (on && prefs.getBoolean("gestures", true)) View.VISIBLE else View.GONE
+        if (on) showSkip() else { skipBtn.removeCallbacks(hideSkip); skipBtn.visibility = View.GONE }
         if (on) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

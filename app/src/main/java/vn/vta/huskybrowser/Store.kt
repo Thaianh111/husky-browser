@@ -47,7 +47,7 @@ object Store {
     }
 
     fun addHistory(prefs: SharedPreferences, title: String, url: String) {
-        if (url.isBlank() || url.startsWith("about:")) return
+        if (url.isBlank() || url.startsWith("about:") || url.startsWith("moz-extension:")) return
         val list = history(prefs)
         list.removeAll { it.url == url }
         list.add(0, Item(title.ifBlank { url }, url, System.currentTimeMillis()))
