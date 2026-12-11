@@ -51,6 +51,7 @@ class OcarinaActivity : Activity() {
 
     companion object {
         const val EXTRA_RECORD = "record"
+        const val EXTRA_RELOCK = "relock"
         // Sao 12 lo tong Do trung (Alto C): La4 -> Mi6, chu am Do5
         const val HOLES = 12
         val FREQS = doubleArrayOf(440.00, 493.88, 523.25, 587.33, 659.25, 698.46, 783.99,
@@ -97,6 +98,7 @@ class OcarinaActivity : Activity() {
     private var chimeId = 0
     private val played = mutableListOf<Int>()
     private var recordMode = false
+    private var relock = false
     private val ui = Handler(Looper.getMainLooper())
     private var unlocking = false
     private val clearRun = Runnable { if (!recordMode) { played.clear(); view.fadeNotes() } }
@@ -104,6 +106,7 @@ class OcarinaActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         recordMode = intent.getBooleanExtra(EXTRA_RECORD, false)
+        relock = intent.getBooleanExtra(EXTRA_RELOCK, false)
         val root = FrameLayout(this)
         view = OcarinaView(this, recordMode) { onHole(it) }
         root.addView(view, FrameLayout.LayoutParams(-1, -1))
@@ -162,6 +165,12 @@ class OcarinaActivity : Activity() {
         if (hasFocus) immersive(this)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // Dang khoa thi nut Back chi dua app ra ngoai, khong lo trinh duyet
+        if (relock) moveTaskToBack(true) else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         sound?.release()
@@ -188,7 +197,7 @@ class OcarinaActivity : Activity() {
         ui.postDelayed({ sound?.play(chimeId, 1f, 1f, 2, 0, 1f) }, 250)
         view.celebrate()
         ui.postDelayed({
-            startActivity(Intent(this, MainActivity::class.java))
+            if (!relock) startActivity(Intent(this, MainActivity::class.java))
             @Suppress("DEPRECATION")
             overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
             finish()

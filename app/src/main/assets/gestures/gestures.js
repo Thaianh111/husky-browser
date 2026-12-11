@@ -19,6 +19,32 @@
   let cfg = { enabled: true, dtap: true, vinline: true };
   send({ t: "cfg" }).then((r) => { if (r) cfg = Object.assign(cfg, r); });
 
+  // ---------- toc do phat do app chon (0.5x - 3x)
+  let forcedRate = 1;
+  function applyRate() {
+    const vids = document.getElementsByTagName("video");
+    for (const v of vids) {
+      if (g && g.mode === "long" && g.v === v) continue;
+      v.playbackRate = forcedRate;
+    }
+    return vids.length;
+  }
+  try {
+    const port = browser.runtime.connectNative(APP);
+    port.onMessage.addListener((m) => {
+      if (m && m.t === "rate") {
+        forcedRate = Number(m.v) || 1;
+        if (applyRate() > 0 && window === window.top) { hud("⏩ " + forcedRate + "×", "Tốc độ phát"); hudHide(900); }
+      }
+    });
+  } catch (e) {}
+  document.addEventListener("play", (e) => {
+    const v = e.target;
+    if (v && v.tagName === "VIDEO" && forcedRate !== 1 && v.playbackRate !== forcedRate && !(g && g.mode === "long")) {
+      v.playbackRate = forcedRate;
+    }
+  }, true);
+
   // YouTube da co san cham dup tua -> khong chen them
   const siteHasDtap = /(^|\.)youtube\.com$/.test(location.hostname);
 

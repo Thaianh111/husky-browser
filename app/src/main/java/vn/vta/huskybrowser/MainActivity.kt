@@ -14,6 +14,9 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
+import android.util.Rational
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -42,6 +45,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
@@ -57,16 +61,28 @@ class MainActivity : Activity() {
         private const val UBO_ID = "uBlock0@raymondhill.net"
         private const val UBO_URL = "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
         private const val DNS_1111 = "https://mozilla.cloudflare-dns.com/dns-query"
+        private const val DARK_ID = "addon@darkreader.org"
+        private const val DARK_URL = "https://addons.mozilla.org/firefox/downloads/latest/darkreader/latest.xpi"
+        private const val SLEEP_MS = 10 * 60 * 1000L     // tab khong dung 10 phut thi cho ngu
+        private const val LOCK_MS = 60 * 1000L           // roi app 1 phut thi khoa lai bang sao
+        private const val REQ_FILE = 41
 
         // Moi tien trinh chi duoc tao 1 GeckoRuntime
         private var runtime: GeckoRuntime? = null
         private var gestureExt: WebExtension? = null
         private var ubo: WebExtension? = null
         private var uboBusy = false
+        private var darkBusy = false
     }
 
-    class Tab(val session: GeckoSession) {
-        var title: String = "Tab mới"
+    class Tab(val session: GeckoSession, val incognito: Boolean = false) {
+        var title: String = if (incognito) "Tab ẩn danh" else "Tab mới"
+        var lastUsed = System.currentTimeMillis()
+        var sleeping = false
+        var media: MediaSession? = null
+        var mediaPlaying = false
+        var videoW = 0L
+        var videoH = 0L
         var url: String = ""
         var canGoBack = false
         var canGoForward = false
@@ -92,6 +108,10 @@ class MainActivity : Activity() {
     private var current: Tab? = null
     private var fullscreen = false
     private var exiting = false
+    private var lastStop = 0L
+    private var internalNav = false
+    private var pendingFile: Pair<PromptDelegate.FilePrompt, GeckoResult<PromptDelegate.PromptResponse>>? = null
+    private val ports = mutableListOf<WebExtension.Port>()
     private val ui = Handler(Looper.getMainLooper())
     private val hideHud = Runnable { hud.visibility = View.GONE }
 
@@ -141,6 +161,10 @@ class MainActivity : Activity() {
                 )
                 .consoleOutput(false)
                 .trustedRecursiveResolverUri(DNS_1111)
+                .preferredColorScheme(
+                    if (prefs.getBoolean("darkWeb", false)) GeckoRuntimeSettings.COLOR_SCHEME_DARK
+                    else GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+                )
                 .trustedRecursiveResolverMode(
                     if (prefs.getBoolean("dns1111", false)) GeckoRuntimeSettings.TRR_MODE_FIRST
                     else GeckoRuntimeSettings.TRR_MODE_OFF
@@ -159,6 +183,7 @@ class MainActivity : Activity() {
                 GeckoResult.fromValue(WebExtension.PermissionPromptResponse(true, false, false))
         })
         syncAdblock(rt, showToast = false)
+        syncDark(rt, showToast = false)
 
         installGestureExtension(rt)
 
@@ -221,10 +246,81 @@ class MainActivity : Activity() {
         if (!exiting) saveTabs()
     }
 
+    override fun onStop() {
+        super.onStop()
+        lastStop = System.currentTimeMillis()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val away = System.currentTimeMillis() - lastStop
+        if (lastStop > 0 && !internalNav && !exiting && prefs.getBoolean("autolock", true) && away > LOCK_MS) {
+            // Roi app lau -> phai thoi sao lai moi vao duoc
+            startActivity(Intent(this, OcarinaActivity::class.java).putExtra(OcarinaActivity.EXTRA_RELOCK, true))
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+        internalNav = false
+        sleepOldTabs()
+    }
+
+    // ---- video noi (PiP) khi thoat ra ngoai luc dang xem phim
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val t = current ?: return
+        if (fullscreen && t.mediaPlaying && prefs.getBoolean("pip", true) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            try {
+                var ratio = if (t.videoW > 0 && t.videoH > 0) t.videoW.toFloat() / t.videoH else 16f / 9f
+                ratio = ratio.coerceIn(0.42f, 2.38f)
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder().setAspectRatio(Rational((ratio * 1000).toInt(), 1000)).build()
+                )
+            } catch (e: Exception) { Log.w(TAG, "Khong vao duoc PiP", e) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val hide = isInPictureInPictureMode || fullscreen
+        toolbar.visibility = if (hide) View.GONE else View.VISIBLE
+        bottomBar.visibility = if (hide) View.GONE else View.VISIBLE
+        if (isInPictureInPictureMode) hud.visibility = View.GONE
+    }
+
+    private fun sleepOldTabs() {
+        val now = System.currentTimeMillis()
+        tabs.forEach {
+            if (it !== current && !it.sleeping && !it.mediaPlaying && now - it.lastUsed > SLEEP_MS && it.session.isOpen) {
+                it.session.close()
+                it.sleeping = true
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_FILE) return
+        val (prompt, res) = pendingFile ?: return
+        pendingFile = null
+        if (resultCode != RESULT_OK || data == null) { res.complete(prompt.dismiss()); return }
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { cd -> for (i in 0 until cd.itemCount) uris.add(cd.getItemAt(i).uri) }
+        if (uris.isEmpty()) data.data?.let { uris.add(it) }
+        when {
+            uris.isEmpty() -> res.complete(prompt.dismiss())
+            prompt.type == PromptDelegate.FilePrompt.Type.MULTIPLE -> res.complete(prompt.confirm(this, uris.toTypedArray()))
+            else -> res.complete(prompt.confirm(this, uris[0]))
+        }
+    }
+
     private fun saveTabs() {
         prefs.edit()
-            .putString("tabs", tabs.joinToString("\n") { it.url.ifBlank { HOME } })
-            .putInt("cur", tabs.indexOf(current).coerceAtLeast(0))
+            .putString("tabs", tabs.filter { !it.incognito }.joinToString("\n") { it.url.ifBlank { HOME } })
+            .putInt("cur", tabs.filter { !it.incognito }.indexOf(current).coerceAtLeast(0))
             .commit()
     }
 
@@ -266,6 +362,15 @@ class MainActivity : Activity() {
     }
 
     private val messageDelegate = object : WebExtension.MessageDelegate {
+        override fun onConnect(port: WebExtension.Port) {
+            ports.add(port)
+            port.setDelegate(object : WebExtension.PortDelegate {
+                override fun onDisconnect(port: WebExtension.Port) { ports.remove(port) }
+            })
+            val r = prefs.getFloat("rate", 1f)
+            if (r != 1f) port.postMessage(JSONObject().put("t", "rate").put("v", r.toDouble()))
+        }
+
         override fun onMessage(
             nativeApp: String,
             message: Any,
@@ -338,18 +443,19 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ tab
 
-    private fun createSession(): GeckoSession {
+    private fun createSession(incognito: Boolean = false): GeckoSession {
         val desktop = prefs.getBoolean("desktop", false)
         return GeckoSession(
             GeckoSessionSettings.Builder()
+                .usePrivateMode(incognito)
                 .userAgentMode(if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
                 .viewportMode(if (desktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
                 .build()
         )
     }
 
-    private fun newTab(url: String?, select: Boolean = true): Tab {
-        val tab = Tab(createSession())
+    private fun newTab(url: String?, select: Boolean = true, incognito: Boolean = false): Tab {
+        val tab = Tab(createSession(incognito), incognito)
         setupTab(tab)
         tab.session.open(runtime!!)
         tabs.add(tab)
@@ -370,7 +476,7 @@ class MainActivity : Activity() {
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { tab.canGoForward = canGoForward }
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 // Trang mo cua so moi -> mo thanh tab moi (Gecko tu open session nay)
-                val t = Tab(createSession())
+                val t = Tab(createSession(tab.incognito), tab.incognito)
                 t.url = uri
                 setupTab(t)
                 tabs.add(t)
@@ -401,6 +507,7 @@ class MainActivity : Activity() {
                 if (i in historyList.indices) {
                     tab.url = historyList[i].uri
                     if (tab === current) showUrl(tab)
+                    if (!tab.incognito) Store.addHistory(prefs, historyList[i].title, historyList[i].uri)
                 }
             }
         }
@@ -430,13 +537,87 @@ class MainActivity : Activity() {
         }
 
         s.promptDelegate = promptDelegate
+
+        s.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession, perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int>? {
+                val allow = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
+                    GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS,
+                    GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
+                    GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> true
+                    else -> false
+                }
+                return GeckoResult.fromValue(
+                    if (allow) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                )
+            }
+        }
+
+        s.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) { tab.media = mediaSession }
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                tab.media = null; tab.mediaPlaying = false
+                if (MediaService.media === mediaSession) MediaService.stop(this@MainActivity)
+            }
+            override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
+                if (MediaService.media === mediaSession) {
+                    MediaService.title = meta.title ?: tab.title
+                    MediaService.update(this@MainActivity)
+                }
+            }
+            override fun onFullscreen(session: GeckoSession, mediaSession: MediaSession, enabled: Boolean, meta: MediaSession.ElementMetadata?) {
+                if (meta != null) { tab.videoW = meta.width; tab.videoH = meta.height }
+            }
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                tab.media = mediaSession; tab.mediaPlaying = true
+                if (prefs.getBoolean("bgPlay", true)) {
+                    askNotificationPermission()
+                    MediaService.media = mediaSession
+                    MediaService.title = tab.title
+                    MediaService.playing = true
+                    MediaService.update(this@MainActivity)
+                }
+            }
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                tab.mediaPlaying = false
+                if (MediaService.media === mediaSession) {
+                    MediaService.playing = false
+                    MediaService.update(this@MainActivity)
+                }
+            }
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                tab.mediaPlaying = false
+                if (MediaService.media === mediaSession) MediaService.stop(this@MainActivity)
+            }
+        }
+    }
+
+    private fun askNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNoti", false) &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("askedNoti", true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 77)
+        }
     }
 
     private fun selectTab(tab: Tab) {
         if (current === tab && geckoView.session === tab.session) return
         current?.session?.setActive(false)
+        current?.lastUsed = System.currentTimeMillis()
         geckoView.releaseSession()
         current = tab
+        tab.lastUsed = System.currentTimeMillis()
+        if (tab.sleeping || !tab.session.isOpen) {
+            tab.session.open(runtime!!)
+            attachExtension(tab.session)
+            tab.session.loadUri(tab.url.ifBlank { HOME })
+            tab.sleeping = false
+        }
+        toolbar.setBackgroundColor(if (tab.incognito) 0xFF3B2A5C.toInt() else getColor(R.color.husky_bar))
         geckoView.setSession(tab.session)
         tab.session.setActive(true)
         showUrl(tab)
@@ -453,7 +634,8 @@ class MainActivity : Activity() {
             current = null
             if (fullscreen) setFullscreen(false)
         }
-        tab.session.close()
+        if (tab.session.isOpen) tab.session.close()
+        if (MediaService.media === tab.media && tab.media != null) MediaService.stop(this)
         if (tabs.isEmpty()) newTab(HOME)
         else if (current == null) selectTab(tabs[(idx - 1).coerceAtLeast(0)])
         else updateTabCount()
@@ -473,7 +655,10 @@ class MainActivity : Activity() {
     }
 
     private fun showTabs() {
-        val names = tabs.map { (if (it === current) "● " else "") + it.title.ifBlank { it.url } }.toMutableList()
+        val names = tabs.map {
+            (if (it === current) "● " else "") + (if (it.incognito) "🕶 " else "") +
+                (if (it.sleeping) "💤 " else "") + it.title.ifBlank { it.url }
+        }.toMutableList()
         names.add("＋ Tab mới")
         AlertDialog.Builder(this)
             .setTitle("Các tab (${tabs.size})")
@@ -508,48 +693,77 @@ class MainActivity : Activity() {
     }
 
     private fun showMenu(anchor: View) {
-        val desktop = prefs.getBoolean("desktop", false)
-        val gestures = prefs.getBoolean("gestures", true)
-        val dtap = prefs.getBoolean("doubleTap", true)
-        val vinline = prefs.getBoolean("vertInline", true)
+        val t = current
         val m = PopupMenu(this, anchor)
-        m.menu.add(0, 4, 0, "＋  Tab mới")
-        m.menu.add(0, 5, 1, "Chế độ máy tính").apply { isCheckable = true; isChecked = desktop }
-        m.menu.add(0, 6, 2, "Vuốt video").apply { isCheckable = true; isChecked = gestures }
-        m.menu.add(0, 10, 3, "Vuốt dọc cả khi chưa toàn màn hình").apply { isCheckable = true; isChecked = vinline }
-        m.menu.add(0, 7, 4, "Chạm đúp tua 10 giây").apply { isCheckable = true; isChecked = dtap }
-        m.menu.add(0, 8, 5, "Hướng dẫn vuốt")
-        m.menu.add(0, 12, 6, "🎵  Đổi bài mở khóa")
-        m.menu.add(0, 9, 7, "Giới thiệu (bản $versionName)")
-        m.menu.add(0, 11, 8, "⏻  Thoát app")
-        m.setOnMenuItemClickListener { item ->
-            val s = current?.session
-            when (item.itemId) {
+        fun item(id: Int, title: String) = m.menu.add(0, id, id, title)
+        fun check(id: Int, title: String, key: String, def: Boolean) =
+            item(id, title).apply { isCheckable = true; isChecked = prefs.getBoolean(key, def) }
+        val starred = t != null && Store.isBookmarked(prefs, t.url)
+        item(1, if (starred) "★  Bỏ dấu trang này" else "☆  Lưu dấu trang")
+        item(2, "📑  Dấu trang")
+        item(3, "🕘  Lịch sử")
+        item(4, "＋  Tab mới")
+        item(5, "🕶  Tab ẩn danh mới")
+        item(6, "⏩  Tốc độ phát (${fmtRate(prefs.getFloat("rate", 1f))})")
+        check(7, "🌙  Chế độ tối cho web", "darkWeb", false)
+        check(8, "📺  Video nổi khi thoát ra", "pip", true)
+        check(9, "🎧  Phát tiếp khi tắt màn hình", "bgPlay", true)
+        check(10, "🔒  Tự khóa bằng sáo sau 1 phút", "autolock", true)
+        check(11, "🖥  Chế độ máy tính", "desktop", false)
+        check(12, "👆  Vuốt video", "gestures", true)
+        check(13, "↕  Vuốt dọc cả khi chưa toàn màn hình", "vertInline", true)
+        check(14, "⏪  Chạm đúp tua 10 giây", "doubleTap", true)
+        item(15, "🎵  Đổi bài mở khóa")
+        item(16, "❔  Hướng dẫn vuốt")
+        item(17, "ℹ  Giới thiệu (bản $versionName)")
+        item(18, "⏻  Thoát app")
+        fun flip(key: String, def: Boolean): Boolean {
+            val on = !prefs.getBoolean(key, def); prefs.edit().putBoolean(key, on).apply(); return on
+        }
+        m.setOnMenuItemClickListener { mi ->
+            val s = t?.session
+            when (mi.itemId) {
+                1 -> if (t != null) {
+                    val added = Store.toggleBookmark(prefs, t.title, t.url)
+                    toast(if (added) "Đã lưu dấu trang" else "Đã bỏ dấu trang")
+                }
+                2 -> showList("Dấu trang", Store.bookmarks(prefs), { Store.removeBookmark(prefs, it) }, null)
+                3 -> showList("Lịch sử", Store.history(prefs), { Store.removeHistory(prefs, it) }) {
+                    Store.clearHistory(prefs); toast("Đã xóa lịch sử")
+                }
                 4 -> newTab(HOME)
-                5 -> {
-                    val on = !desktop
-                    prefs.edit().putBoolean("desktop", on).apply()
+                5 -> { newTab(HOME, incognito = true); toast("Tab ẩn danh: không lưu lịch sử, cookie") }
+                6 -> pickRate()
+                7 -> {
+                    val on = flip("darkWeb", false)
+                    runtime?.settings?.setPreferredColorScheme(
+                        if (on) GeckoRuntimeSettings.COLOR_SCHEME_DARK else GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+                    )
+                    syncDark(runtime!!, showToast = true)
+                }
+                8 -> toast(if (flip("pip", true)) "Đang xem phim toàn màn hình mà thoát ra sẽ thành video nổi" else "Đã tắt video nổi")
+                9 -> {
+                    val on = flip("bgPlay", true)
+                    if (!on) MediaService.stop(this)
+                    toast(if (on) "Phim/nhạc phát tiếp khi tắt màn hình" else "Đã tắt phát nền")
+                }
+                10 -> toast(if (flip("autolock", true)) "Rời app quá 1 phút sẽ phải thổi sáo lại" else "Đã tắt tự khóa")
+                11 -> {
+                    val on = flip("desktop", false)
                     tabs.forEach {
                         it.session.settings.setUserAgentMode(if (on) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
                         it.session.settings.setViewportMode(if (on) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
                     }
                     s?.reload()
                 }
-                6 -> {
-                    prefs.edit().putBoolean("gestures", !gestures).apply()
-                    toast(if (!gestures) "Đã bật vuốt video" else "Đã tắt vuốt video")
-                    s?.reload()
+                12 -> { toast(if (flip("gestures", true)) "Đã bật vuốt video" else "Đã tắt vuốt video"); s?.reload() }
+                13 -> { toast(if (flip("vertInline", true)) "Vuốt dọc trên video ở mọi lúc" else "Vuốt dọc chỉ khi toàn màn hình"); s?.reload() }
+                14 -> { flip("doubleTap", true); s?.reload() }
+                15 -> {
+                    internalNav = true
+                    startActivity(Intent(this, OcarinaActivity::class.java).putExtra(OcarinaActivity.EXTRA_RECORD, true))
                 }
-                7 -> {
-                    prefs.edit().putBoolean("doubleTap", !dtap).apply()
-                    s?.reload()
-                }
-                10 -> {
-                    prefs.edit().putBoolean("vertInline", !vinline).apply()
-                    toast(if (!vinline) "Vuốt dọc trên video ở mọi lúc" else "Vuốt dọc chỉ khi toàn màn hình")
-                    s?.reload()
-                }
-                8 -> AlertDialog.Builder(this)
+                16 -> AlertDialog.Builder(this)
                     .setTitle("Vuốt trên video")
                     .setMessage(
                         "• Vuốt ngang: tua tới / lùi (thả tay mới nhảy)\n" +
@@ -557,17 +771,87 @@ class MainActivity : Activity() {
                         "• Vuốt lên / xuống nửa trái: tăng / giảm độ sáng\n" +
                         "• Chạm đúp bên trái / phải: lùi / tới 10 giây (chạm thêm để cộng dồn)\n" +
                         "• Nhấn giữ: tua nhanh 2×, thả ra trở lại bình thường\n\n" +
-                        "Muốn cuộn trang thì vuốt ở chỗ không có video. Có thể tắt vuốt dọc khi chưa toàn màn hình trong menu."
+                        "Muốn cuộn trang thì vuốt ở chỗ không có video."
                     )
                     .setPositiveButton("OK", null)
                     .show()
-                9 -> showAbout()
-                12 -> startActivity(Intent(this, OcarinaActivity::class.java).putExtra(OcarinaActivity.EXTRA_RECORD, true))
-                11 -> exitApp()
+                17 -> showAbout()
+                18 -> exitApp()
             }
             true
         }
         m.show()
+    }
+
+    private fun fmtRate(r: Float) = (if (r == r.toInt().toFloat()) r.toInt().toString() else r.toString()) + "×"
+
+    private fun pickRate() {
+        val rates = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
+        val cur = prefs.getFloat("rate", 1f)
+        AlertDialog.Builder(this)
+            .setTitle("Tốc độ phát video")
+            .setSingleChoiceItems(rates.map { fmtRate(it) }.toTypedArray(), rates.indexOfFirst { it == cur }) { d, i ->
+                prefs.edit().putFloat("rate", rates[i]).apply()
+                val msg = JSONObject().put("t", "rate").put("v", rates[i].toDouble())
+                ports.toList().forEach { try { it.postMessage(msg) } catch (e: Exception) { } }
+                toast("Tốc độ " + fmtRate(rates[i]))
+                d.dismiss()
+            }
+            .show()
+    }
+
+    private fun showList(title: String, list: List<Store.Item>, remove: (String) -> Unit, clearAll: (() -> Unit)?) {
+        if (list.isEmpty()) { toast("$title đang trống"); return }
+        val labels = list.map { it.title + "\n" + it.url }.toTypedArray()
+        val b = AlertDialog.Builder(this)
+            .setTitle("$title (${list.size}) — giữ để xóa")
+            .setItems(labels) { _, i -> (current ?: newTab(null)).session.loadUri(list[i].url) }
+            .setNegativeButton("Đóng", null)
+        if (clearAll != null) b.setNeutralButton("Xóa hết") { _, _ -> clearAll() }
+        val d = b.show()
+        d.listView?.setOnItemLongClickListener { _, _, i, _ ->
+            remove(list[i].url)
+            toast("Đã xóa")
+            d.dismiss()
+            true
+        }
+    }
+
+    // ------------------------------------------------------------------ che do toi (Dark Reader)
+
+    private fun syncDark(rt: GeckoRuntime, showToast: Boolean) {
+        if (darkBusy) return
+        val want = prefs.getBoolean("darkWeb", false)
+        val ctl = rt.webExtensionController
+        darkBusy = true
+        ctl.list().accept({ list ->
+            val found = list?.firstOrNull { it.id == DARK_ID }
+            when {
+                want && found == null -> {
+                    if (showToast) toast("Đang tải chế độ tối…")
+                    ctl.install(DARK_URL).accept({
+                        darkBusy = false
+                        if (showToast) { toast("Đã bật chế độ tối cho web"); current?.session?.reload() }
+                    }, { e ->
+                        darkBusy = false
+                        Log.e(TAG, "Khong cai duoc Dark Reader", e)
+                        if (showToast) toast("Chưa tải được chế độ tối, kiểm tra mạng rồi bật lại nha")
+                    })
+                }
+                found != null && found.metaData.enabled != want -> {
+                    val r = if (want) ctl.enable(found, WebExtensionController.EnableSource.USER)
+                            else ctl.disable(found, WebExtensionController.EnableSource.USER)
+                    r.accept({
+                        darkBusy = false
+                        if (showToast) { toast(if (want) "Đã bật chế độ tối cho web" else "Đã tắt chế độ tối"); current?.session?.reload() }
+                    }, { darkBusy = false })
+                }
+                else -> {
+                    darkBusy = false
+                    if (showToast) current?.session?.reload()
+                }
+            }
+        }, { darkBusy = false })
     }
 
     private fun showAbout() {
@@ -659,6 +943,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ thoat app
 
     private fun exitApp() {
+        MediaService.stop(this)
         // Thoat han: lan sau mo lai bat dau tu trang Google
         exiting = true
         prefs.edit().putString("tabs", "").putInt("cur", 0).commit()
@@ -719,6 +1004,40 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ hop thoai cua trang (alert, confirm, o chon)
 
     private val promptDelegate = object : PromptDelegate {
+        override fun onFilePrompt(session: GeckoSession, prompt: PromptDelegate.FilePrompt): GeckoResult<PromptDelegate.PromptResponse>? {
+            val res = GeckoResult<PromptDelegate.PromptResponse>()
+            val types = prompt.mimeTypes?.filter { it.isNotBlank() && it.contains('/') } ?: emptyList()
+            val intent = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+            intent.type = if (types.size == 1) types[0] else "*/*"
+            if (types.size > 1) intent.putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+            if (prompt.type == PromptDelegate.FilePrompt.Type.MULTIPLE) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            pendingFile = prompt to res
+            internalNav = true
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent.createChooser(intent, "Chọn file"), REQ_FILE)
+            } catch (e: Exception) {
+                pendingFile = null
+                return GeckoResult.fromValue(prompt.dismiss())
+            }
+            return res
+        }
+
+        override fun onTextPrompt(session: GeckoSession, prompt: PromptDelegate.TextPrompt): GeckoResult<PromptDelegate.PromptResponse>? {
+            val res = GeckoResult<PromptDelegate.PromptResponse>()
+            var done = false
+            val input = EditText(this@MainActivity).apply { setText(prompt.defaultValue ?: "") }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(prompt.title)
+                .setMessage(prompt.message)
+                .setView(input)
+                .setPositiveButton("OK") { _, _ -> done = true; res.complete(prompt.confirm(input.text.toString())) }
+                .setNegativeButton("Hủy", null)
+                .setOnDismissListener { if (!done) res.complete(prompt.dismiss()) }
+                .show()
+            return res
+        }
+
         override fun onAlertPrompt(session: GeckoSession, prompt: PromptDelegate.AlertPrompt): GeckoResult<PromptDelegate.PromptResponse>? {
             val res = GeckoResult<PromptDelegate.PromptResponse>()
             AlertDialog.Builder(this@MainActivity)
