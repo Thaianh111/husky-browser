@@ -105,6 +105,15 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        OcarinaActivity.immersive(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Toan man hinh: chua cho ban phim va tai tho/camera
+            findViewById<View>(android.R.id.content).setOnApplyWindowInsetsListener { v, ins ->
+                val cut = ins.getInsets(WindowInsets.Type.displayCutout())
+                v.setPadding(cut.left, cut.top, cut.right, ins.getInsets(WindowInsets.Type.ime()).bottom)
+                ins
+            }
+        }
         prefs = getSharedPreferences("husky", Context.MODE_PRIVATE)
         audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -195,6 +204,11 @@ class MainActivity : Activity() {
             val idx = prefs.getInt("cur", 0).coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
             if (incoming != null) newTab(incoming) else selectTab(tabs[idx])
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) OcarinaActivity.immersive(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -505,8 +519,9 @@ class MainActivity : Activity() {
         m.menu.add(0, 10, 3, "Vuốt dọc cả khi chưa toàn màn hình").apply { isCheckable = true; isChecked = vinline }
         m.menu.add(0, 7, 4, "Chạm đúp tua 10 giây").apply { isCheckable = true; isChecked = dtap }
         m.menu.add(0, 8, 5, "Hướng dẫn vuốt")
-        m.menu.add(0, 9, 6, "Giới thiệu (bản $versionName)")
-        m.menu.add(0, 11, 7, "⏻  Thoát app")
+        m.menu.add(0, 12, 6, "🎵  Đổi bài mở khóa")
+        m.menu.add(0, 9, 7, "Giới thiệu (bản $versionName)")
+        m.menu.add(0, 11, 8, "⏻  Thoát app")
         m.setOnMenuItemClickListener { item ->
             val s = current?.session
             when (item.itemId) {
@@ -546,16 +561,39 @@ class MainActivity : Activity() {
                     )
                     .setPositiveButton("OK", null)
                     .show()
-                9 -> AlertDialog.Builder(this)
-                    .setTitle("Husky Browser")
-                    .setMessage("Bản $versionName\n\nTrình duyệt riêng của Võ Thái Anh — VTA Studio.\nChạy lõi Firefox (GeckoView), có vuốt video, chặn quảng cáo (uBlock Origin) và DNS 1.1.1.1.")
-                    .setPositiveButton("OK", null)
-                    .show()
+                9 -> showAbout()
+                12 -> startActivity(Intent(this, OcarinaActivity::class.java).putExtra(OcarinaActivity.EXTRA_RECORD, true))
                 11 -> exitApp()
             }
             true
         }
         m.show()
+    }
+
+    private fun showAbout() {
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            setPadding(48, 40, 48, 10)
+        }
+        val size = (resources.displayMetrics.density * 180).toInt()
+        box.addView(android.widget.ImageView(this).apply {
+            setImageResource(R.drawable.vta_studio_logo)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) {
+                    o.setRoundRect(0, 0, v.width, v.height, 36f)
+                }
+            }
+        }, android.widget.LinearLayout.LayoutParams(size, size))
+        box.addView(TextView(this).apply {
+            text = "Husky Browser — bản $versionName\n\nTrình duyệt riêng của Võ Thái Anh\n© VTA Studio\n\nLõi Firefox (GeckoView) · vuốt video · chặn quảng cáo (uBlock Origin) · DNS 1.1.1.1"
+            gravity = android.view.Gravity.CENTER
+            textSize = 15f
+            setPadding(0, 30, 0, 0)
+        })
+        AlertDialog.Builder(this).setView(box).setPositiveButton("OK", null).show()
     }
 
     // ------------------------------------------------------------------ chan quang cao (uBlock Origin)
@@ -621,8 +659,9 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ thoat app
 
     private fun exitApp() {
-        saveTabs()
+        // Thoat han: lan sau mo lai bat dau tu trang Google
         exiting = true
+        prefs.edit().putString("tabs", "").putInt("cur", 0).commit()
         tabs.forEach { it.session.close() }
         tabs.clear()
         geckoView.releaseSession()
@@ -649,21 +688,7 @@ class MainActivity : Activity() {
             lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             window.attributes = lp
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val c = window.insetsController
-            if (c != null) {
-                if (on) {
-                    c.hide(WindowInsets.Type.systemBars())
-                    c.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                } else c.show(WindowInsets.Type.systemBars())
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = if (on) {
-                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            } else 0
-        }
+        OcarinaActivity.immersive(this)
     }
 
     // ------------------------------------------------------------------ tai file

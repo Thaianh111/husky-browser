@@ -4,6 +4,7 @@
     <color name="husky_bar">#232C3D</color>
     <color name="husky_accent">#5EC8FF</color>
     <color name="husky_text">#EEF3FA</color>
+    <color name="ocarina_bg">#16204A</color>
 
     <style name="HuskyTheme" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorPrimary">@color/husky_bar</item>
@@ -11,6 +12,12 @@
         <item name="android:statusBarColor">@color/husky_bar</item>
         <item name="android:navigationBarColor">@color/husky_bar</item>
         <item name="android:windowBackground">@color/husky_bg</item>
+    </style>
+
+    <style name="OcarinaTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ocarina_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
     <style name="BottomBtn">

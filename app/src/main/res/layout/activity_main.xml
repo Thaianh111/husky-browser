@@ -135,6 +135,21 @@
         <TextView android:id="@+id/btnAdblock" style="@style/BottomBtn" android:text="🛡\nChặn QC" />
         <TextView android:id="@+id/btnDns" style="@style/BottomBtn" android:text="⚡\n1.1.1.1" />
         <TextView android:id="@+id/btnTabs" style="@style/BottomBtn" android:text="1\nTab" />
-        <TextView android:id="@+id/btnExit" style="@style/BottomBtn" android:text="⏻\nThoát" />
+        <TextView
+            android:id="@+id/btnExit"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1.15"
+            android:layout_marginStart="4dp"
+            android:layout_marginTop="7dp"
+            android:layout_marginEnd="8dp"
+            android:layout_marginBottom="7dp"
+            android:background="@drawable/bg_exit"
+            android:elevation="4dp"
+            android:gravity="center"
+            android:text="⏻ Thoát"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>
