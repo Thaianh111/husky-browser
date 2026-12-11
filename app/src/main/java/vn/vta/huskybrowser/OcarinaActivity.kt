@@ -58,6 +58,8 @@ class OcarinaActivity : Activity() {
         // Bai mo khoa mac dinh (sang tac rieng): Re Mi Son La Son Mi
         const val DEFAULT_SONG = "0,1,3,4,3,1"
         const val SONG_KEY = "unlockSong8"
+        // 3 kieu tieng: 0 = Am (gom, mac dinh), 1 = Tram (thap 1 quang tam), 2 = Trong (mong, cao)
+        val TONE_NAMES = arrayOf("Ấm", "Trầm", "Trong")
 
         fun loadSong(ctx: Context): List<Int> =
             (ctx.getSharedPreferences("husky", Context.MODE_PRIVATE).getString(SONG_KEY, DEFAULT_SONG) ?: DEFAULT_SONG)
@@ -102,6 +104,28 @@ class OcarinaActivity : Activity() {
         val root = FrameLayout(this)
         view = OcarinaView(this, recordMode) { onHole(it) }
         root.addView(view, FrameLayout.LayoutParams(-1, -1))
+
+        val toneBtn = Button(this).apply {
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(0xFFFFE9A8.toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 50f; setColor(0x33FFFFFF)
+            }
+            setPadding(36, 10, 36, 10)
+            text = "♪ Tiếng: " + TONE_NAMES[tone()]
+            setOnClickListener {
+                val t = (tone() + 1) % TONE_NAMES.size
+                getSharedPreferences("husky", Context.MODE_PRIVATE).edit().putInt("ocTone", t).apply()
+                text = "♪ Tiếng: " + TONE_NAMES[t]
+                sound?.release(); sound = null
+                Thread { buildSounds() }.start()
+            }
+        }
+        root.addView(toneBtn, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            topMargin = (resources.displayMetrics.density * 36).toInt()
+            rightMargin = (resources.displayMetrics.density * 14).toInt()
+        })
 
         if (recordMode) {
             val bar = LinearLayout(this).apply {
@@ -182,28 +206,42 @@ class OcarinaActivity : Activity() {
 
     // ------------------------------------------------------------------ am thanh sao (tu tong hop)
 
+    private fun tone() = getSharedPreferences("husky", Context.MODE_PRIVATE).getInt("ocTone", 0).coerceIn(0, 2)
+
     private fun buildSounds() {
+        val tn = tone()
+        // hoa am cho tung kieu tieng
+        val harm = when (tn) {
+            0 -> doubleArrayOf(1.0, 0.30, 0.14, 0.06, 0.025)
+            1 -> doubleArrayOf(1.0, 0.38, 0.20, 0.09, 0.04)
+            else -> doubleArrayOf(1.0, 0.035, 0.012)
+        }
+        val mult = if (tn == 1) 0.5 else 1.0
         val sp = SoundPool.Builder().setMaxStreams(8).setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
         ).build()
         for (i in 0 until HOLES) {
-            val f = File(cacheDir, "ocarina_v2_$i.wav")
-            if (!f.exists()) writeWav(f, reverb(synth(doubleArrayOf(FREQS[i]), 1.1)))
+            val f = File(cacheDir, "ocarina_v3_t${tn}_$i.wav")
+            if (!f.exists()) writeWav(f, reverb(synth(doubleArrayOf(FREQS[i] * mult), 1.1, harm = harm, chorus = tn != 2)))
             ids[i] = sp.load(f.path, 1)
         }
         val c = File(cacheDir, "ocarina_v2_chime.wav")
         if (!c.exists()) writeWav(c, reverb(chime()))
         chimeId = sp.load(c.path, 1)
-        runOnUiThread { if (isDestroyed) sp.release() else sound = sp }
+        runOnUiThread { if (isDestroyed) sp.release() else { sound?.release(); sound = sp } }
     }
 
     private val RATE = 44100
 
     // Tieng ocarina dat nung: gan nhu sin thuan (tieng rong, tron), hoi gio dau not,
     // rung nhe (vibrato) va tieng vang
-    private fun synth(freqs: DoubleArray, seconds: Double, startAt: DoubleArray? = null): ShortArray {
+    private fun synth(
+        freqs: DoubleArray, seconds: Double, startAt: DoubleArray? = null,
+        harm: DoubleArray = doubleArrayOf(1.0, 0.035, 0.012), chorus: Boolean = false
+    ): ShortArray {
+        val hsum = harm.sum()
         val n = (RATE * seconds).toInt()
         val out = DoubleArray(n)
         val rnd = Random(11)
@@ -212,13 +250,23 @@ class OcarinaActivity : Activity() {
             val s0 = (st * RATE).toInt()
             val len = seconds - st
             var phase = 0.0
+            var phase2 = 0.0
             var noiseLp = 0.0
             for (j in s0 until n) {
                 val t = (j - s0).toDouble() / RATE
                 val vibAmt = if (t > 0.22) min(1.0, (t - 0.22) * 3) else 0.0
                 val vib = 1 + 0.007 * vibAmt * sin(2 * PI * 5.4 * t)
                 phase += 2 * PI * freq * vib / RATE
-                val tone = sin(phase) + 0.035 * sin(2 * phase) + 0.012 * sin(3 * phase)
+                phase2 += 2 * PI * freq * 1.0025 * vib / RATE
+                var tone = 0.0
+                for (h in harm.indices) tone += harm[h] * sin((h + 1) * phase)
+                if (chorus) {
+                    // giong thu 2 lech rat nhe -> tieng day, am nhu sao gom
+                    var t2 = 0.0
+                    for (h in harm.indices) t2 += harm[h] * sin((h + 1) * phase2)
+                    tone = (tone + 0.6 * t2) / 1.6
+                }
+                tone /= hsum * 0.75
                 // hoi gio: nhieu loc thap, manh luc dau (chiff) roi giu nhe
                 noiseLp += 0.18 * ((rnd.nextDouble() - 0.5) - noiseLp)
                 val breath = noiseLp * (0.9 * exp(-t * 30) + 0.12)
