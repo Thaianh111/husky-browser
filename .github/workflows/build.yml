@@ -1,0 +1,47 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Doc so phien ban
+        run: echo "VER=$(grep '^huskyVersionName=' gradle.properties | cut -d= -f2)" >> $GITHUB_ENV
+
+      - name: Build APK
+        run: gradle :app:assembleRelease --stacktrace
+
+      - name: Doi ten APK
+        run: cp app/build/outputs/apk/release/app-release.apk "HuskyBrowser-v${VER}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HuskyBrowser-v${{ env.VER }}
+          path: HuskyBrowser-v${{ env.VER }}.apk
+
+      - name: Dang ban phat hanh
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VER }}
+          name: Husky Browser ${{ env.VER }}
+          body: Trình duyệt Husky Browser bản ${{ env.VER }} — Võ Thái Anh / VTA Studio. Tải file APK bên dưới về cài lên điện thoại.
+          files: HuskyBrowser-v${{ env.VER }}.apk
+          make_latest: true

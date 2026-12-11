@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="husky_bg">#1B2230</color>
+    <color name="husky_bar">#232C3D</color>
+    <color name="husky_accent">#5EC8FF</color>
+    <color name="husky_text">#EEF3FA</color>
+
+    <style name="HuskyTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/husky_bar</item>
+        <item name="android:colorAccent">@color/husky_accent</item>
+        <item name="android:statusBarColor">@color/husky_bar</item>
+        <item name="android:navigationBarColor">@color/husky_bar</item>
+        <item name="android:windowBackground">@color/husky_bg</item>
+    </style>
+</resources>

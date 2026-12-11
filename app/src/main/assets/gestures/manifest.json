@@ -1,0 +1,19 @@
+{
+  "manifest_version": 2,
+  "name": "Husky Video Gestures",
+  "version": "1.0",
+  "description": "Vuot video: ngang tua, doc phai am luong, doc trai do sang - VTA Studio",
+  "browser_specific_settings": {
+    "gecko": { "id": "gestures@huskybrowser.vta" }
+  },
+  "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["gestures.js"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_start"
+    }
+  ]
+}
