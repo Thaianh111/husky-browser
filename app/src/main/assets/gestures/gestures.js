@@ -75,6 +75,14 @@
     });
   } catch (e) {}
 
+  // ---------- tiet kiem du lieu: video chua bam phat thi chi tai thong tin, khong tai truoc ca doan phim
+  document.addEventListener("loadstart", (e) => {
+    const v = e.target;
+    if (cfg.saver && v && (v.tagName === "VIDEO" || v.tagName === "AUDIO") && v.paused && !v.autoplay && v.preload !== "none") {
+      v.preload = "metadata";
+    }
+  }, true);
+
   // ---------- xem tiep cho dang do
   const posKey = () => location.href.split("#")[0];
   let lastSave = 0;

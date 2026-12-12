@@ -52,6 +52,7 @@ import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.WebRequestError
 
 class MainActivity : Activity() {
 
@@ -67,6 +68,7 @@ class MainActivity : Activity() {
         private const val DARK_ID = "addon@darkreader.org"
         private const val DARK_URL = "https://addons.mozilla.org/firefox/downloads/latest/darkreader/latest.xpi"
         private const val SLEEP_MS = 10 * 60 * 1000L     // tab khong dung 10 phut thi cho ngu
+        private const val SLEEP_SAVER_MS = 3 * 60 * 1000L // che do tiet kiem: 3 phut
         private const val LOCK_MS = 60 * 1000L           // roi app 1 phut thi khoa lai bang sao
         private const val REQ_FILE = 41
 
@@ -76,6 +78,7 @@ class MainActivity : Activity() {
         private var ubo: WebExtension? = null
         private var uboBusy = false
         private var darkBusy = false
+        private var bgPort: WebExtension.Port? = null
     }
 
     class Tab(val session: GeckoSession, val incognito: Boolean = false) {
@@ -86,6 +89,7 @@ class MainActivity : Activity() {
         var mediaPlaying = false
         var posState: MediaSession.PositionState? = null
         var posTime = 0L
+        var errorUrl: String? = null
         var videoW = 0L
         var videoH = 0L
         var url: String = ""
@@ -139,6 +143,26 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val hideHud = Runnable { hud.visibility = View.GONE }
 
+    // ---- tiet kiem du lieu / mang yeu
+    private fun saver() = prefs.getBoolean("saver", true)
+    private fun lite() = prefs.getBoolean("lite", false)
+
+    private fun pushNetCfg() {
+        val m = JSONObject().put("t", "cfg").put("saver", saver()).put("lite", lite())
+        try { bgPort?.postMessage(m) } catch (e: Exception) { }
+        runtime?.settings?.setLargeKeepaliveFactor(if (saver()) 4 else 1)
+    }
+
+    private val bgDelegate = object : WebExtension.MessageDelegate {
+        override fun onConnect(port: WebExtension.Port) {
+            bgPort = port
+            port.setDelegate(object : WebExtension.PortDelegate {
+                override fun onDisconnect(port: WebExtension.Port) { if (bgPort === port) bgPort = null }
+            })
+            pushNetCfg()
+        }
+    }
+
     // Trang chu rieng (nam trong tien ich gan san); chua san sang thi dung Google
     private fun homeUrl(): String {
         val base = gestureExt?.metaData?.baseUrl ?: return GOOGLE
@@ -191,6 +215,11 @@ class MainActivity : Activity() {
                         .build()
                 )
                 .consoleOutput(false)
+                // giam RAM / CPU: it tien trinh hon, bao dong khi may sap het RAM, tat khu rang cua GPU
+                .fissionEnabled(false)
+                .lowMemoryDetection(true)
+                .glMsaaLevel(0)
+                .largeKeepaliveFactor(if (saver()) 4 else 1)
                 .trustedRecursiveResolverUri(DNS_1111)
                 .preferredColorScheme(
                     if (prefs.getBoolean("darkWeb", false)) GeckoRuntimeSettings.COLOR_SCHEME_DARK
@@ -217,6 +246,7 @@ class MainActivity : Activity() {
         syncDark(rt, showToast = false)
 
         installGestureExtension(rt)
+        watchNetwork()
 
         urlBar.setOnEditorActionListener { _, actionId, event ->
             if (actionId == EditorInfo.IME_ACTION_GO ||
@@ -323,11 +353,83 @@ class MainActivity : Activity() {
     private fun sleepOldTabs() {
         val now = System.currentTimeMillis()
         tabs.forEach {
-            if (it !== current && !it.sleeping && !it.mediaPlaying && now - it.lastUsed > SLEEP_MS && it.session.isOpen) {
+            if (it !== current && !it.sleeping && !it.mediaPlaying && now - it.lastUsed > (if (saver()) SLEEP_SAVER_MS else SLEEP_MS) && it.session.isOpen) {
                 it.session.close()
                 it.sleeping = true
             }
         }
+    }
+
+    // May sap het RAM -> cho het cac tab khac ngu (tru tab dang phat nhac/phim)
+    @Deprecated("Deprecated in Java")
+    override fun onTrimMemory(level: Int) {
+        @Suppress("DEPRECATION")
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            tabs.forEach {
+                if (it !== current && !it.sleeping && !it.mediaPlaying && it.session.isOpen) {
+                    it.session.close(); it.sleeping = true
+                }
+            }
+        }
+    }
+
+    // ---- theo doi mang: mat mang / co mang lai / mang yeu
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var weakWarned = false
+
+    private fun watchNetwork() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                ui.post {
+                    val waiting = tabs.filter { it.errorUrl != null }
+                    if (waiting.isNotEmpty()) {
+                        toast("Có mạng lại rồi, đang tải lại…")
+                        waiting.forEach { t -> t.errorUrl?.let { u -> t.errorUrl = null; if (t.session.isOpen) t.session.loadUri(u) } }
+                    }
+                }
+            }
+            override fun onLost(network: android.net.Network) {
+                ui.post { toast("Mất kết nối mạng") }
+            }
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                val kbps = caps.linkDownstreamBandwidthKbps
+                if (kbps in 1..1500 && !weakWarned) {
+                    weakWarned = true
+                    ui.post {
+                        toast(if (saver()) "Mạng đang yếu — đã bật tiết kiệm dữ liệu cho mượt" else "Mạng đang yếu — bật 🍃 Tiết kiệm dữ liệu trong menu cho mượt hơn")
+                    }
+                }
+            }
+        }
+        try { cm.registerDefaultNetworkCallback(cb); netCallback = cb } catch (e: Exception) { }
+    }
+
+    override fun onDestroy() {
+        netCallback?.let {
+            try { (getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) } catch (e: Exception) { }
+        }
+        super.onDestroy()
+    }
+
+    private fun errorPage(url: String, code: Int): String {
+        val (title, msg) = when (code) {
+            WebRequestError.ERROR_OFFLINE -> "Không có mạng" to "Máy đang mất kết nối. Có mạng lại là trang tự tải lại."
+            WebRequestError.ERROR_UNKNOWN_HOST -> "Không tìm thấy trang" to "Có thể mạng yếu hoặc nhà mạng chặn. Thử bật ⚡ 1.1.1.1 ở thanh dưới."
+            WebRequestError.ERROR_NET_TIMEOUT -> "Mạng quá chậm" to "Trang phản hồi lâu quá. Thử lại, hoặc bật 📄 Mạng rất yếu trong menu."
+            WebRequestError.ERROR_CONNECTION_REFUSED -> "Trang không phản hồi" to "Máy chủ của trang đang lỗi hoặc bị chặn."
+            else -> "Không tải được trang" to "Mạng chập chờn. Có mạng ổn định lại là trang tự tải lại."
+        }
+        val safe = android.text.TextUtils.htmlEncode(url)
+        val html = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;
+background:#141C3D;color:#EEF3FA;text-align:center}div{padding:24px;max-width:420px}.i{font-size:64px}h1{font-size:22px;margin:10px 0}
+p{color:#9FB3D9;line-height:1.5}a{display:inline-block;margin-top:14px;padding:12px 28px;border-radius:24px;background:#5EC8FF;
+color:#0B1026;font-weight:700;text-decoration:none}small{display:block;margin-top:18px;color:#56658C;word-break:break-all}</style></head>
+<body><div><div class="i">🐺📶</div><h1>$title</h1><p>$msg</p><a href="$safe">Thử lại</a><small>$safe</small></div></body></html>"""
+        return "data:text/html;base64," + android.util.Base64.encodeToString(html.toByteArray(), android.util.Base64.NO_WRAP)
     }
 
     @Deprecated("Deprecated in Java")
@@ -381,6 +483,7 @@ class MainActivity : Activity() {
         if (gestureExt != null) return
         rt.webExtensionController.ensureBuiltIn(EXT_URL, EXT_ID).accept({ ext ->
             gestureExt = ext
+            ext?.setMessageDelegate(bgDelegate, NATIVE_APP)
             tabs.forEach { attachExtension(it.session) }
         }, { e ->
             Log.e(TAG, "Khong cai duoc tien ich vuot video", e)
@@ -422,6 +525,7 @@ class MainActivity : Activity() {
                         reply.put("enabled", prefs.getBoolean("gestures", true))
                         reply.put("dtap", prefs.getBoolean("doubleTap", true))
                         reply.put("vinline", prefs.getBoolean("vertInline", true))
+                        reply.put("saver", saver())
                     }
                     "vol" -> {
                         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -516,6 +620,11 @@ class MainActivity : Activity() {
         s.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { tab.canGoBack = canGoBack }
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) { tab.canGoForward = canGoForward }
+            override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                if (uri == null || error.category != WebRequestError.ERROR_CATEGORY_NETWORK) return null
+                tab.errorUrl = uri
+                return GeckoResult.fromValue(errorPage(uri, error.code))
+            }
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 // Trang mo cua so moi -> mo thanh tab moi (Gecko tu open session nay)
                 val t = Tab(createSession(tab.incognito), tab.incognito)
@@ -529,6 +638,8 @@ class MainActivity : Activity() {
 
         s.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                if (url.startsWith("data:")) return
+                if (!url.startsWith("data:")) tab.errorUrl = null
                 tab.url = url
                 tab.progress = 5
                 if (tab === current) { showUrl(tab); showProgress(tab) }
@@ -546,7 +657,7 @@ class MainActivity : Activity() {
         s.historyDelegate = object : GeckoSession.HistoryDelegate {
             override fun onHistoryStateChange(session: GeckoSession, historyList: GeckoSession.HistoryDelegate.HistoryList) {
                 val i = historyList.currentIndex
-                if (i in historyList.indices) {
+                if (i in historyList.indices && !historyList[i].uri.startsWith("data:")) {
                     tab.url = historyList[i].uri
                     if (tab === current) showUrl(tab)
                     if (!tab.incognito) Store.addHistory(prefs, historyList[i].title, historyList[i].uri)
@@ -585,8 +696,9 @@ class MainActivity : Activity() {
                 session: GeckoSession, perm: GeckoSession.PermissionDelegate.ContentPermission
             ): GeckoResult<Int>? {
                 val allow = when (perm.permission) {
+                    // che do mang rat yeu: khong cho video quang cao / video tat tieng tu chay
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> !lite()
                     GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
-                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE,
                     GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS,
                     GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
                     GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> true
@@ -751,6 +863,8 @@ class MainActivity : Activity() {
         item(5, "🕶  Tab ẩn danh mới")
         item(6, "⏩  Tốc độ phát (${fmtRate(prefs.getFloat("rate", 1f))})")
         item(19, if (sleepAt > 0) "⏲  Hẹn giờ tắt phim (còn ${((sleepAt - System.currentTimeMillis()) / 60000 + 1)} phút)" else "⏲  Hẹn giờ tắt phim")
+        check(20, "🍃  Tiết kiệm dữ liệu (mạng yếu)", "saver", true)
+        check(21, "📄  Mạng rất yếu: không tải ảnh", "lite", false)
         check(7, "🌙  Chế độ tối cho web", "darkWeb", false)
         check(8, "📺  Video nổi khi thoát ra", "pip", true)
         check(9, "🎧  Phát tiếp khi tắt màn hình", "bgPlay", true)
@@ -823,6 +937,17 @@ class MainActivity : Activity() {
                     .show()
                 17 -> showAbout()
                 19 -> pickSleep()
+                20 -> {
+                    val on = flip("saver", true)
+                    pushNetCfg()
+                    toast(if (on) "Bật tiết kiệm dữ liệu: trang nhẹ hơn, tab rảnh 3 phút tự ngủ" else "Đã tắt tiết kiệm dữ liệu")
+                }
+                21 -> {
+                    val on = flip("lite", false)
+                    pushNetCfg()
+                    toast(if (on) "Chế độ siêu nhẹ: không tải ảnh, phông chữ, video tự chạy" else "Đã tắt chế độ siêu nhẹ")
+                    s?.reload()
+                }
                 18 -> exitApp()
             }
             true
