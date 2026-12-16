@@ -143,6 +143,36 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val hideHud = Runnable { hud.visibility = View.GONE }
 
+    // ---- ghi lai loi khi app vang, lan mo sau hien cho anh xem / sao chep gui em
+    private fun installCrashLogger() {
+        val p = getSharedPreferences("husky", Context.MODE_PRIVATE)
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { th, e ->
+            try {
+                val sw = java.io.StringWriter(); e.printStackTrace(java.io.PrintWriter(sw))
+                val url = current?.url ?: ""
+                p.edit().putString("lastCrash",
+                    "Bản $versionName · Android ${Build.VERSION.RELEASE} · ${Build.MODEL}\nTrang: $url\n\n" + sw.toString().take(6000)
+                ).commit()
+            } catch (x: Throwable) { }
+            prev?.uncaughtException(th, e)
+        }
+        val last = p.getString("lastCrash", null) ?: return
+        p.edit().remove("lastCrash").apply()
+        ui.postDelayed({
+            AlertDialog.Builder(this)
+                .setTitle("Lần trước app bị văng 😢")
+                .setMessage("Anh bấm Sao chép rồi dán gửi em để em sửa nha.\n\n" + last.take(1500))
+                .setPositiveButton("Sao chép") { _, _ ->
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Husky crash", last))
+                    toast("Đã sao chép lỗi")
+                }
+                .setNegativeButton("Bỏ qua", null)
+                .show()
+        }, 800)
+    }
+
     // ---- tiet kiem du lieu / mang yeu
     private fun saver() = prefs.getBoolean("saver", true)
     private fun lite() = prefs.getBoolean("lite", false)
@@ -178,6 +208,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashLogger()
         setContentView(R.layout.activity_main)
         OcarinaActivity.immersive(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -631,7 +662,10 @@ color:#0B1026;font-weight:700;text-decoration:none}small{display:block;margin-to
                 t.url = uri
                 setupTab(t)
                 tabs.add(t)
-                ui.post { selectTab(t) }
+                // Gecko se tu mo session nay. Doi no mo xong roi moi chuyen (truoc day chuyen qua som -> vang app)
+                if (prefs.getBoolean("popupBg", true)) {
+                    ui.post { updateTabCount(); toast("Trang vừa mở thêm 1 tab (để ở nền, xem trong nút Tab)") }
+                } else waitOpenThenSelect(t, 0)
                 return GeckoResult.fromValue(t.session)
             }
         }
@@ -678,15 +712,9 @@ color:#0B1026;font-weight:700;text-decoration:none}small{display:block;margin-to
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 download(response)
             }
-            override fun onCrash(session: GeckoSession) {
-                session.close()
-                session.open(runtime!!)
-                session.loadUri(tab.url.ifBlank { homeUrl() })
-            }
-            override fun onKill(session: GeckoSession) {
-                session.open(runtime!!)
-                session.loadUri(tab.url.ifBlank { homeUrl() })
-            }
+            // Trang bi loi nang (tien trinh trang web chet) -> mo lai trang, khong de vang app
+            override fun onCrash(session: GeckoSession) = reviveTab(tab, "Trang vừa bị lỗi, em đã tải lại")
+            override fun onKill(session: GeckoSession) = reviveTab(tab, "Máy thiếu RAM nên trang bị đóng, em đã tải lại")
         }
 
         s.promptDelegate = promptDelegate
@@ -761,6 +789,30 @@ color:#0B1026;font-weight:700;text-decoration:none}small{display:block;margin-to
         }
     }
 
+    private fun reviveTab(tab: Tab, msg: String) {
+        ui.post {
+            try {
+                if (tab.session.isOpen) tab.session.close()
+                if (tab === current) {
+                    tab.session.open(runtime!!)
+                    attachExtension(tab.session)
+                    tab.session.loadUri(tab.url.ifBlank { homeUrl() })
+                    toast(msg)
+                } else tab.sleeping = true
+            } catch (e: Exception) {
+                Log.w(TAG, "Khong hoi phuc duoc tab", e)
+                tab.sleeping = true
+            }
+        }
+    }
+
+    private fun waitOpenThenSelect(t: Tab, tries: Int) {
+        ui.postDelayed({
+            if (!tabs.contains(t)) return@postDelayed
+            if (t.session.isOpen || tries >= 40) selectTab(t) else waitOpenThenSelect(t, tries + 1)
+        }, 50)
+    }
+
     private fun selectTab(tab: Tab) {
         if (current === tab && geckoView.session === tab.session) return
         current?.session?.setActive(false)
@@ -769,9 +821,11 @@ color:#0B1026;font-weight:700;text-decoration:none}small{display:block;margin-to
         current = tab
         tab.lastUsed = System.currentTimeMillis()
         if (tab.sleeping || !tab.session.isOpen) {
-            tab.session.open(runtime!!)
-            attachExtension(tab.session)
-            tab.session.loadUri(tab.url.ifBlank { homeUrl() })
+            try {
+                if (!tab.session.isOpen) tab.session.open(runtime!!)
+                attachExtension(tab.session)
+                tab.session.loadUri(tab.url.ifBlank { homeUrl() })
+            } catch (e: Exception) { Log.w(TAG, "Loi mo lai tab", e) }
             tab.sleeping = false
         }
         toolbar.setBackgroundColor(if (tab.incognito) 0xFF3B2A5C.toInt() else getColor(R.color.husky_bar))
@@ -865,6 +919,7 @@ color:#0B1026;font-weight:700;text-decoration:none}small{display:block;margin-to
         item(19, if (sleepAt > 0) "⏲  Hẹn giờ tắt phim (còn ${((sleepAt - System.currentTimeMillis()) / 60000 + 1)} phút)" else "⏲  Hẹn giờ tắt phim")
         check(20, "🍃  Tiết kiệm dữ liệu (mạng yếu)", "saver", true)
         check(21, "📄  Mạng rất yếu: không tải ảnh", "lite", false)
+        check(22, "🚫  Tab trang tự mở: để ở nền", "popupBg", true)
         check(7, "🌙  Chế độ tối cho web", "darkWeb", false)
         check(8, "📺  Video nổi khi thoát ra", "pip", true)
         check(9, "🎧  Phát tiếp khi tắt màn hình", "bgPlay", true)
@@ -937,6 +992,7 @@ color:#0B1026;font-weight:700;text-decoration:none}small{display:block;margin-to
                     .show()
                 17 -> showAbout()
                 19 -> pickSleep()
+                22 -> toast(if (flip("popupBg", true)) "Tab trang tự mở sẽ nằm ở nền, không tự nhảy sang" else "Tab trang tự mở sẽ tự chuyển sang")
                 20 -> {
                     val on = flip("saver", true)
                     pushNetCfg()

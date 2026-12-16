@@ -60,10 +60,17 @@ class MediaService : Service() {
                 return START_NOT_STICKY
             }
         }
-        val n = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTI_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else startForeground(NOTI_ID, n)
+        try {
+            val n = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTI_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else startForeground(NOTI_ID, n)
+        } catch (e: Exception) {
+            // Android khong cho chay nen luc nay (vd app dang o ngoai) -> bo qua, khong de vang app
+            Log.w("HuskyMedia", "Khong chay nen duoc", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         holdWake(playing)
         return START_NOT_STICKY
     }
